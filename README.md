@@ -106,8 +106,8 @@ auto created = connectrpc::ManagedTransport::Create(
     co_await asio::this_coro::executor, "https://api.example.com");
 if (!created.ok()) co_return created.status();
 auto transport = *created.value();
-auto runtime = transport->MakeClient();
-connectrpc::generated::greet::v1::GreetServiceClient client(runtime);
+connectrpc::generated::greet::v1::GreetServiceClient client(
+    transport->MakeClient());
 greet::v1::GreetRequest request;
 request.set_name("World");
 
@@ -120,6 +120,11 @@ auto closed = co_await transport->Close(
     std::chrono::steady_clock::now() + std::chrono::seconds(2));
 co_return response.status.ok() ? closed : response.status;
 ```
+
+The generated client owns its RPC runtime value. Keep the managed transport
+and its executor alive through the call and joined shutdown. Applications
+that already own an HTTP stack can supply a `UnaryExchange` and/or
+`StreamExchange` directly through `connectrpc/rpc.h`.
 
 The [getting started guide](docs/GETTING_STARTED.md) covers building, generating
 these bindings and connecting the RPC API to Asio. The
@@ -169,10 +174,18 @@ find_package(connectcpp CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE connectcpp::connectcpp)
 ```
 
-Use the same Protobuf compiler version as the linked C++ runtime. Before a
-stable release, pin a source revision and rebuild when compiler or dependency
-versions change. Packages are currently built from source; no public package
-registry or stable binary ABI is promised.
+`connectcpp_generate` uses the SDK's installed generator when available. Set
+`CONNECTCPP_PROTOC_GEN` to select a separate host generator. Use the same
+Protobuf compiler version as the linked C++ runtime.
+
+Build consumers against the headers, generated bindings and library from the
+same SDK build. Related service schemas can share a generator invocation for
+a combined C++ name collision check. [SDK installation](docs/INSTALLATION.md) ·
+[Code generation](docs/CODEGEN.md)
+
+Before a stable release, pin a source revision and rebuild when compiler or
+dependency versions change. Packages are currently built from source; no
+public package registry or stable binary ABI is promised.
 
 ## Documentation
 
@@ -184,6 +197,7 @@ registry or stable binary ABI is promised.
 | URL dialing, pooling and lifecycle | [Managed transport](docs/MANAGED_TRANSPORT.md) |
 | Binary messages without reflection | [Protobuf Lite](docs/PROTOBUF_LITE.md) |
 | Streaming, ownership and flow control | [Streaming](docs/STREAMING.md) |
+| Custom HTTP adapters and qualification | [Byte-stream contract](docs/BYTE_STREAM_CONTRACT.md) |
 | Callback completion and cancellation | [Callbacks](docs/CALLBACKS.md) |
 | Authentication, metadata and observation | [Interceptors](docs/INTERCEPTORS.md) |
 | HTTP/1.1, TLS and protocol negotiation | [HTTP/1.1](docs/HTTP1.md), [TLS](docs/TLS_NEGOTIATION.md) |

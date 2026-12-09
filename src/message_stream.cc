@@ -12,6 +12,7 @@
 #include "absl/strings/escaping.h"
 #include "connectrpc/grpc_protocol.h"
 #include "connectrpc/grpc_web_protocol.h"
+#include "interceptor_internal.h"
 
 namespace connectrpc {
 namespace {
@@ -101,10 +102,18 @@ class ConnectMessageStream::Impl {
   asio::any_io_executor executor() const { return executor_; }
   ~Impl() {
     if (client_ && hooks_) {
-      if (eof_) hooks_->ResponseTrailers(completion_.trailers);
-      hooks_->Complete(eof_           ? completion_.status
-                       : !error_.ok() ? error_
-                                      : Canceled());
+      if (eof_) {
+        try {
+          hooks_->ResponseTrailers(completion_.trailers);
+        } catch (...) {
+          // A trailer observer cannot prevent completion during teardown.
+        }
+        hooks_->Complete(completion_.status);
+      } else if (!error_.ok()) {
+        hooks_->Complete(error_);
+      } else {
+        hooks_->Complete(Canceled());
+      }
     }
   }
   void SetInterceptors(std::shared_ptr<internal_interceptor::Call> hooks) {
@@ -165,10 +174,10 @@ asio::awaitable<Status> ConnectMessageStream::Impl::EnsureReadHeaders() {
   auto response =
       request_.protocol == Protocol::kGrpcWeb
           ? DecodeGrpcWebResponse(*headers.value(), request_.codec,
-                                  request_.accept_gzip)
+                                  request_.accept_gzip, limits_)
       : request_.protocol == Protocol::kGrpc
           ? DecodeGrpcResponse(*headers.value(), request_.codec,
-                               request_.accept_gzip)
+                               request_.accept_gzip, limits_)
           : DecodeStreamingResponse(*headers.value(), request_.codec,
                                     request_.accept_gzip);
   if (!response.ok()) {
@@ -231,7 +240,7 @@ asio::awaitable<Status> ConnectMessageStream::Impl::EnsureSendHeaders() {
   if (!error_.ok()) co_return error_;
   if (client_ || headers_sent_) co_return Status{};
   if (hooks_) hooks_->ResponseHeaders(response_.headers);
-  auto headers = EncodeStreamingResponse(response_);
+  auto headers = EncodeStreamingResponse(response_, send_limits_);
   if (!headers.ok()) co_return headers.status();
   Status sent = co_await transport_->SendHeaders(std::move(*headers.value()));
   if (!sent.ok()) co_return error_ = sent;
@@ -515,7 +524,7 @@ Result<std::shared_ptr<ConnectMessageStream>> ConnectMessageStream::Client(
     return Created(Status{Code::kUnimplemented,
                           "gRPC and bidirectional RPCs require HTTP/2",
                           {}});
-  auto valid = EncodeStreamingRequest(request);
+  auto valid = EncodeStreamingRequest(request, send_limits);
   if (!valid.ok()) return Created(valid.status());
   return Created(std::shared_ptr<ConnectMessageStream>(new ConnectMessageStream(
       std::make_shared<Impl>(std::move(transport), true, std::move(request),
@@ -543,7 +552,7 @@ Result<std::shared_ptr<ConnectMessageStream>> ConnectMessageStream::Server(
     return Created(Status{Code::kUnimplemented,
                           "gRPC and bidirectional RPCs require HTTP/2",
                           {}});
-  auto valid = EncodeStreamingResponse(response);
+  auto valid = EncodeStreamingResponse(response, send_limits);
   if (!valid.ok()) return Created(valid.status());
   return Created(std::shared_ptr<ConnectMessageStream>(new ConnectMessageStream(
       std::make_shared<Impl>(std::move(transport), false, std::move(request),

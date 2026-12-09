@@ -30,7 +30,9 @@ Text decoding is incremental and accepts separately padded base64 segments,
 including segment boundaries inside frames. It retains at most three input
 bytes between chunks. Invalid alphabet, invalid padding and incomplete final
 quartets fail; writers emit padded segments. The message parser still enforces
-message, decompressed-message and terminal metadata limits. Response text/binary
+message, decompressed-message and terminal metadata limits. See the
+[gRPC metadata budget guide](GRPC.md#metadata-limits) for leading and trailing
+application metadata accounting. Response text/binary
 mode is decoded from its content type. At the lower protocol layer,
 `StreamingRequest::text` and `accept_text` support independent request and
 response encodings; the high-level option enables both.

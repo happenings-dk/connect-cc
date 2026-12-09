@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
-    & go run ./cmd/connectcpp setup --source $PSScriptRoot @args
+    & go run -buildvcs=false ./cmd/connectcpp setup --source $PSScriptRoot @args
     if ($LASTEXITCODE -ne 0) { throw "Connect C++ setup failed ($LASTEXITCODE)" }
 } finally {
     Pop-Location

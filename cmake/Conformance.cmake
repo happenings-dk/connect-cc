@@ -16,7 +16,8 @@ foreach(name config service client_compat server_compat)
     COMMAND ${CMAKE_COMMAND} -E make_directory "${conformance_generated}"
     COMMAND protobuf::protoc --proto_path=${connectcpp_conformance_source_SOURCE_DIR}/proto
       --cpp_out=${conformance_generated} ${proto}.proto
-    DEPENDS "${connectcpp_conformance_source_SOURCE_DIR}/proto/${proto}.proto"
+    DEPENDS protobuf::protoc
+      "${connectcpp_conformance_source_SOURCE_DIR}/proto/${proto}.proto"
     VERBATIM)
 endforeach()
 add_library(connectcpp_conformance_proto STATIC ${conformance_sources})
@@ -28,9 +29,12 @@ target_link_libraries(connectcpp_conformance PRIVATE connectcpp_conformance_prot
 set(conformance_runner "${CMAKE_CURRENT_BINARY_DIR}/bin/connectconformance${CMAKE_EXECUTABLE_SUFFIX}")
 add_custom_command(OUTPUT "${conformance_runner}"
   COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/bin"
-  COMMAND "${CONNECTCPP_GO}" build -trimpath -o "${conformance_runner}" ./cmd/connectconformance
+  COMMAND "${CONNECTCPP_GO}" build -buildvcs=false -trimpath
+    -o "${conformance_runner}" ./cmd/connectconformance
   WORKING_DIRECTORY "${connectcpp_conformance_source_SOURCE_DIR}"
-  DEPENDS "${connectcpp_conformance_source_SOURCE_DIR}/go.mod" "${connectcpp_conformance_source_SOURCE_DIR}/go.sum"
+  DEPENDS "${CONNECTCPP_GO}" "${CMAKE_CURRENT_LIST_FILE}"
+    "${connectcpp_conformance_source_SOURCE_DIR}/go.mod"
+    "${connectcpp_conformance_source_SOURCE_DIR}/go.sum"
   VERBATIM)
 add_custom_target(connectcpp_conformance_runner ALL DEPENDS "${conformance_runner}")
 if(BUILD_TESTING)

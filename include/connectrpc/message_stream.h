@@ -10,10 +10,13 @@
 
 #include "connectrpc/byte_stream.h"
 #include "connectrpc/codec.h"
-#include "connectrpc/interceptor.h"
 #include "connectrpc/streaming_protocol.h"
 
 namespace connectrpc {
+namespace internal_interceptor {
+class Call;
+}  // namespace internal_interceptor
+
 // Connect and gRPC messages over an HTTP byte stream. Factories retain the
 // transport. Client request headers must already have been sent; Server
 // receives a validated request after its HTTP headers have been read.

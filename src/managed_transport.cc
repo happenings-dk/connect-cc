@@ -16,17 +16,13 @@
 #include <utility>
 #include <vector>
 
+#include "deadline_internal.h"
+
 namespace connectrpc {
 namespace {
 using Time = std::chrono::steady_clock::time_point;
 using Opened = Result<std::shared_ptr<ByteStream>>;
 using Connected = Result<std::shared_ptr<HttpConnection>>;
-Time DeadlineAfter(std::chrono::milliseconds delay) {
-  auto now = std::chrono::steady_clock::now();
-  auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-      (Time::max)() - now);
-  return delay >= remaining ? (Time::max)() : now + delay;
-}
 Status Closed() { return {Code::kUnavailable, "managed transport closed", {}}; }
 Status Canceled() { return {Code::kCanceled, "operation canceled", {}}; }
 Status Expired() {
@@ -213,23 +209,11 @@ class ManagedTransport::Impl : public std::enable_shared_from_this<Impl> {
                         : result;
   }
   void RequestCancel() {
-    asio::post(strand_, [self = shared_from_this()] {
-      self->stopping_ = true;
-      for (auto& attempt : self->attempts_) attempt->Cancel();
-      for (auto& entry : self->entries_) {
-        if (!entry->done) {
-          ++self->cancels_;
-          asio::co_spawn(self->strand_, entry->connection->Cancel(),
-                         [self, entry](auto, Status) {
-                           --self->cancels_;
-                           self->Notify();
-                         });
-        }
-      }
-    });
+    asio::post(strand_, [self = shared_from_this()] { self->CancelAll(); });
   }
 
  private:
+  enum class CloseState { kOpen, kClosing, kClosed };
   struct Entry {
     Entry(asio::any_io_executor executor, std::shared_ptr<HttpConnection> value)
         : connection(std::move(value)), idle(executor) {}
@@ -336,8 +320,8 @@ class ManagedTransport::Impl : public std::enable_shared_from_this<Impl> {
             {Code::kResourceExhausted, "connection pool is at capacity", {}});
       auto attempt = std::make_shared<Attempt>(strand_);
       attempts_.push_back(attempt);
-      Time deadline =
-          std::min(options.deadline, DeadlineAfter(options_.connect_timeout));
+      Time deadline = std::min(
+          options.deadline, internal_deadline::After(options_.connect_timeout));
       attempt->timer.expires_at(deadline);
       attempt->timer.async_wait(
           [weak = std::weak_ptr(attempt)](asio::error_code error) {
@@ -373,7 +357,7 @@ class ManagedTransport::Impl : public std::enable_shared_from_this<Impl> {
                          : attempt->expired ? Expired()
                                             : Canceled());
       }
-      entry = std::make_shared<Entry>(strand_, *connected.value());
+      entry = std::make_shared<Entry>(strand_, std::move(*connected.value()));
       entries_.push_back(entry);
       asio::co_spawn(strand_, entry->connection->Run(),
                      [self = shared_from_this(), entry](auto, Status) {
@@ -397,13 +381,13 @@ class ManagedTransport::Impl : public std::enable_shared_from_this<Impl> {
     auto release = [self = shared_from_this(), entry] {
       asio::post(self->strand_, [self, entry] { self->Release(entry); });
     };
-    co_return Opened(
-        std::make_shared<Lease>(*opened.value(), std::move(release)));
+    co_return Opened(std::make_shared<Lease>(std::move(*opened.value()),
+                                             std::move(release)));
   }
   void Release(const std::shared_ptr<Entry>& entry) {
     --entry->active;
     if (entry->active == 0 && !entry->done && !entry->closing && !stopping_) {
-      entry->idle.expires_at(DeadlineAfter(options_.idle_timeout));
+      entry->idle.expires_at(internal_deadline::After(options_.idle_timeout));
       entry->idle.async_wait(
           [self = shared_from_this(), entry](asio::error_code error) {
             if (!error && entry->active == 0)
@@ -430,13 +414,28 @@ class ManagedTransport::Impl : public std::enable_shared_from_this<Impl> {
           self->Notify();
         });
   }
+  void CancelAll() {
+    if (close_state_ == CloseState::kClosed) return;
+    stopping_ = true;
+    for (auto& attempt : attempts_) attempt->Cancel();
+    for (auto& entry : entries_) {
+      if (entry->done) continue;
+      ++cancels_;
+      asio::co_spawn(strand_, entry->connection->Cancel(),
+                     [self = shared_from_this(), entry](auto, Status) {
+                       --self->cancels_;
+                       self->Notify();
+                     });
+    }
+  }
   asio::awaitable<Status> Close(Time deadline) {
     co_await asio::this_coro::reset_cancellation_state(
         asio::disable_cancellation());
-    if (closing_)
+    if (close_state_ == CloseState::kClosed) co_return close_status_;
+    if (close_state_ == CloseState::kClosing)
       co_return Status{
           Code::kFailedPrecondition, "close already in progress", {}};
-    closing_ = true;
+    close_state_ = CloseState::kClosing;
     stopping_ = true;
     for (auto& attempt : attempts_) attempt->Cancel();
     for (auto& entry : entries_) Retire(entry, deadline);
@@ -444,9 +443,10 @@ class ManagedTransport::Impl : public std::enable_shared_from_this<Impl> {
     asio::steady_timer timer(strand_);
     timer.expires_at(deadline);
     timer.async_wait([self = shared_from_this()](asio::error_code error) {
-      if (!error) {
+      if (!error && self->close_state_ == CloseState::kClosing) {
         self->close_status_ = Expired();
-        self->RequestCancel();
+        // Account for cancellation tasks before the join loop can resume.
+        self->CancelAll();
       }
     });
     while (opens_ != 0 || cancels_ != 0 || !attempts_.empty() ||
@@ -454,6 +454,7 @@ class ManagedTransport::Impl : public std::enable_shared_from_this<Impl> {
            std::any_of(entries_.begin(), entries_.end(),
                        [](const auto& entry) { return !entry->done; }))
       co_await changed_.async_receive(asio::as_tuple(asio::use_awaitable));
+    close_state_ = CloseState::kClosed;
     timer.cancel();
     co_return close_status_;
   }
@@ -467,7 +468,8 @@ class ManagedTransport::Impl : public std::enable_shared_from_this<Impl> {
   size_t shutdowns_ = 0;
   size_t cancels_ = 0;
   size_t opens_ = 0;
-  bool stopping_ = false, closing_ = false;
+  bool stopping_ = false;
+  CloseState close_state_ = CloseState::kOpen;
   Status close_status_;
 };
 Result<std::shared_ptr<ManagedTransport>> ManagedTransport::Create(

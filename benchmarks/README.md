@@ -58,3 +58,54 @@ flags, source fingerprints and machine details alongside published results.
 Do not pool latency percentiles across runs or treat a single run as a universal
 performance claim. Native APIs follow the upstream [callback server tutorial](https://grpc.io/docs/languages/cpp/callback/)
 and [completion-queue client tutorial](https://grpc.io/docs/languages/cpp/async/).
+
+## Typed RPC loopback profiling
+
+`CONNECTCPP_BUILD_LOOPBACK_BENCHMARK=ON` builds
+`connectcpp_loopback_benchmark` with the full Protobuf runtime and the regular
+Connect dependencies. It uses the typed client and server over a reused
+cleartext TCP connection, running both endpoints on one Asio event loop. Each
+Connect unary call returns one byte message. Each server-streaming call returns
+three byte messages and a terminal record. The client verifies every payload and
+completion trailer. Both shapes use identity encoding and one in-flight call.
+
+```sh
+cmake -S . -B build-loopback -DCMAKE_BUILD_TYPE=Release \
+  -DCONNECTCPP_BUILD_LOOPBACK_BENCHMARK=ON
+cmake --build build-loopback --target connectcpp_loopback_benchmark
+build-loopback/connectcpp_loopback_benchmark http1 unary 1024 10000 1000
+build-loopback/connectcpp_loopback_benchmark http2 server-stream 65536 3000 300
+```
+
+Arguments select `http1` or `http2`, `unary` or `server-stream`, bytes in
+each message, measured calls and warmup calls. Each invocation emits a CSV
+header and one row with elapsed time, process CPU time, throughput and
+nearest-rank percentiles. Call latency includes reply verification. Connection
+setup, warmup, percentile sorting and joined shutdown are outside the measured
+batch. In the CSV, `-1` means process CPU time was unavailable, including on
+Windows where the CRT clock reports elapsed time. [Windows clock documentation](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/clock)
+
+On Linux, use a build with debug symbols for CPU attribution. Record a longer
+case separately from the repeat timing runs. Select user-space software CPU
+sampling where hardware counters are unavailable.
+
+```sh
+perf record -e cpu-clock:u -F 997 -o loopback.perf -- \
+  build-loopback/connectcpp_loopback_benchmark http2 server-stream 65536 40000 1000
+perf report --stdio --no-children -i loopback.perf
+```
+
+GNU `gprof` is an alternative for GCC environments without `perf` sampling.
+Configure a separate build with `-pg` in both compilation and linking flags,
+and run `gprof -b -p build-profile/connectcpp_loopback_benchmark gmon.out`
+after a benchmark invocation. Function-entry instrumentation adds overhead,
+and uninstrumented shared libraries are outside the flat symbol profile.
+[GNU gprof build instructions](https://sourceware.org/binutils/docs/gprof/Compiling.html)
+
+Repeat the release runs for comparison under the same compiler, dependency
+versions, message sizes and environment. Keep profiler runs separate from
+throughput results. Samples show on-CPU execution at the chosen scope and
+exclude off-CPU waits. In-process loopback covers RPC framing, Protobuf
+serialization, HTTP transport and application task scheduling. Use a separate
+workload for TLS, compression, concurrent streams, allocation counts, or a
+network with latency. See [Google Benchmark's guidance on repeatability](https://github.com/google/benchmark/blob/main/docs/reducing_variance.md).

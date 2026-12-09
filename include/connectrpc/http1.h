@@ -9,7 +9,7 @@
 #include <string>
 #include <string_view>
 
-#include "connectrpc/http2.h"
+#include "connectrpc/http_message.h"
 #include "connectrpc/status.h"
 
 namespace connectrpc {

@@ -49,6 +49,7 @@ asio::awaitable<pb::ClientCompatResponse> InvokeStreaming(
   pb::ClientCompatResponse result;
   result.set_test_name(request.test_name());
   std::vector<Input> inputs;
+  inputs.reserve(request.request_messages_size());
   for (const auto& packed : request.request_messages()) {
     Input input;
     if (!packed.UnpackTo(&input)) {

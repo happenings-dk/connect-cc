@@ -1,17 +1,25 @@
 #include "connectrpc/unary.h"
 
 #include <asio/as_tuple.hpp>
+#include <asio/bind_cancellation_slot.hpp>
+#include <asio/cancellation_signal.hpp>
 #include <asio/co_spawn.hpp>
+#include <asio/error.hpp>
 #include <asio/io_context.hpp>
+#include <asio/post.hpp>
 #include <asio/steady_timer.hpp>
+#include <asio/system_error.hpp>
 #include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
+#include <stdexcept>
 #include <vector>
 
 #include "connectrpc/rpc.h"
 #include "connectrpc/streaming_protocol.h"
+#include "connectrpc/transport.h"
 #include "google/protobuf/wrappers.pb.h"
 #include "gtest/gtest.h"
+#include "recording_byte_stream.h"
 
 namespace connectrpc {
 namespace {
@@ -307,6 +315,317 @@ TEST(Rpc, RejectsUnsupportedMediaTypeWithoutCallingHandler) {
   loop.run();
   EXPECT_TRUE(done);
 }
+[[noreturn]] void ThrowExchangeError(asio::error_code error) {
+  if (error) throw asio::system_error(error, "transport implementation");
+  throw std::runtime_error("unexpected failure");
+}
+template <typename T>
+asio::awaitable<Result<T>> FailExchangeAfterSuspension(asio::error_code error) {
+  co_await asio::post(asio::use_awaitable);
+  ThrowExchangeError(error);
+}
+TEST(Rpc, ExchangeExceptionsBecomeStatusesAcrossClientPaths) {
+  const struct {
+    asio::error_code error;
+    Code code;
+  } cases[] = {{asio::error::operation_aborted, Code::kCanceled},
+               {asio::error::connection_reset, Code::kUnavailable},
+               {{}, Code::kInternal}};
+  for (const auto& test : cases) {
+    for (bool synchronous : {false, true}) {
+      SCOPED_TRACE(test.error.message());
+      SCOPED_TRACE(synchronous);
+      asio::io_context loop;
+      UnaryExchange unary = [&](HttpMessage, TransportOptions) {
+        if (synchronous) ThrowExchangeError(test.error);
+        return FailExchangeAfterSuspension<HttpMessage>(test.error);
+      };
+      StreamExchange stream = [&](Metadata, TransportOptions) {
+        if (synchronous) ThrowExchangeError(test.error);
+        return FailExchangeAfterSuspension<std::shared_ptr<ByteStream>>(
+            test.error);
+      };
+      Client direct(unary);
+      Client over_stream({}, stream);
+      int completed = 0;
+      auto check_status = [&](const Status& status) {
+        EXPECT_EQ(status.code, test.code);
+        EXPECT_EQ(status.message,
+                  test.error ? test.error.message()
+                             : "unexpected transport exchange failure");
+        ++completed;
+      };
+      auto check_unary = [&](auto exception, Response<Text> response) {
+        EXPECT_FALSE(exception);
+        EXPECT_FALSE(response.message);
+        check_status(response.status);
+      };
+      asio::co_spawn(loop, direct.Unary<Text, Text>("/test/Echo", Text{}),
+                     check_unary);
+      for (Protocol protocol :
+           {Protocol::kConnect, Protocol::kGrpc, Protocol::kGrpcWeb}) {
+        CallOptions options;
+        options.protocol = protocol;
+        asio::co_spawn(
+            loop, over_stream.Unary<Text, Text>("/test/Echo", Text{}, options),
+            check_unary);
+      }
+      asio::co_spawn(loop, over_stream.BidiStream<Text, Text>("/test/Chat"),
+                     [&](auto exception, Result<TypedStream<Text, Text>> result) {
+                       EXPECT_FALSE(exception);
+                       check_status(result.status());
+                     });
+      loop.run();
+      EXPECT_EQ(completed, 5);
+    }
+  }
+}
+TEST(Rpc, StreamExchangeRejectsNullByteStream) {
+  asio::io_context loop;
+  Client client({}, [](Metadata, TransportOptions)
+                        -> asio::awaitable<Result<std::shared_ptr<ByteStream>>> {
+    co_return Result<std::shared_ptr<ByteStream>>(std::shared_ptr<ByteStream>{});
+  });
+  int completed = 0;
+  CallOptions options;
+  options.protocol = Protocol::kGrpc;
+  asio::co_spawn(loop, client.Unary<Text, Text>("/test/Echo", Text{}, options),
+                 [&](auto exception, Response<Text> response) {
+                   EXPECT_FALSE(exception);
+                   EXPECT_EQ(response.status.code, Code::kFailedPrecondition);
+                   ++completed;
+                 });
+  asio::co_spawn(loop, client.BidiStream<Text, Text>("/test/Chat"),
+                 [&](auto exception, Result<TypedStream<Text, Text>> result) {
+                   EXPECT_FALSE(exception);
+                   EXPECT_EQ(result.status().code, Code::kFailedPrecondition);
+                   ++completed;
+                 });
+  loop.run();
+  EXPECT_EQ(completed, 2);
+}
+TEST(Rpc, GrpcApplicationMetadataBudgetAtTypedClientBoundary) {
+  for (Protocol protocol : {Protocol::kGrpc, Protocol::kGrpcWeb}) {
+    asio::io_context loop;
+    StreamingResponse reply;
+    reply.protocol = protocol;
+    reply.headers = {{"data-bin", "AQIDBA=="}};
+    auto wire = EncodeStreamingResponse(reply);
+    ASSERT_TRUE(wire.ok());
+    std::vector<size_t> wire_limits;
+    Client client({},
+                  [&](Metadata, TransportOptions options)
+                      -> asio::awaitable<Result<std::shared_ptr<ByteStream>>> {
+                    wire_limits.push_back(options.max_metadata_bytes);
+                    co_return Result<std::shared_ptr<ByteStream>>(
+                        std::make_shared<test::RecordingByteStream>(
+                            loop.get_executor(), *wire.value()));
+                  });
+    auto run = [&]() -> asio::awaitable<void> {
+      constexpr size_t kEncodedFieldSize = 32 + 8 + 4;
+      constexpr auto kApplicationLimit =
+          "gRPC application metadata exceeds limit";
+      CallOptions unary;
+      unary.protocol = protocol;
+      unary.headers = {{"data-bin", "AQI="}};
+      unary.max_application_metadata_bytes = kEncodedFieldSize - 1;
+      auto rejected =
+          co_await client.Unary<Text, Text>("/test/Echo", {}, unary);
+      EXPECT_EQ(rejected.status.code, Code::kResourceExhausted);
+      EXPECT_EQ(rejected.status.message, kApplicationLimit);
+      EXPECT_TRUE(wire_limits.empty());
+
+      unary.max_application_metadata_bytes = kEncodedFieldSize;
+      unary.transport.max_metadata_bytes = 513;
+      auto response =
+          co_await client.Unary<Text, Text>("/test/Echo", {}, unary);
+      EXPECT_EQ(response.status.code, Code::kResourceExhausted);
+      EXPECT_EQ(response.status.message, kApplicationLimit);
+
+      StreamCallOptions stream;
+      stream.protocol = protocol;
+      stream.headers = unary.headers;
+      stream.send_limits.max_application_metadata_bytes = kEncodedFieldSize - 1;
+      stream.limits.max_application_metadata_bytes = kEncodedFieldSize;
+      stream.limits.max_metadata_bytes = 321;
+      stream.max_wire_metadata_bytes = 514;
+      auto refused =
+          co_await client.BidiStream<Text, Text>("/test/Chat", stream);
+      EXPECT_EQ(refused.status().message, kApplicationLimit);
+      EXPECT_EQ(wire_limits, (std::vector<size_t>{513}));
+
+      stream.send_limits.max_application_metadata_bytes = kEncodedFieldSize;
+      auto opened =
+          co_await client.BidiStream<Text, Text>("/test/Chat", stream);
+      EXPECT_TRUE(opened.ok()) << opened.status().message;
+      if (!opened.ok()) co_return;
+      auto headers = co_await opened.value()->ReadHeaders();
+      EXPECT_EQ(headers.status().code, Code::kResourceExhausted);
+      EXPECT_EQ(headers.status().message, kApplicationLimit);
+      EXPECT_EQ(wire_limits, (std::vector<size_t>{513, 514}));
+
+      stream.max_wire_metadata_bytes.reset();
+      auto defaulted =
+          co_await client.BidiStream<Text, Text>("/test/Chat", stream);
+      EXPECT_TRUE(defaulted.ok()) << defaulted.status().message;
+      EXPECT_EQ(wire_limits, (std::vector<size_t>{513, 514, 321}));
+    };
+    bool completed = false;
+    asio::co_spawn(loop, run(), [&](auto exception) {
+      EXPECT_FALSE(exception);
+      completed = true;
+    });
+    loop.run();
+    EXPECT_TRUE(completed);
+  }
+}
+TEST(Rpc, GrpcWebApplicationMetadataBudgetRejectsBeforeHandler) {
+  asio::io_context loop;
+  Server server;
+  size_t invocations = 0;
+  auto registered = server.RegisterBidiStream<Text, Text>(
+      "/test/Chat",
+      [&](CallContext,
+          TypedStream<Text, Text>) -> asio::awaitable<StreamCompletion> {
+        ++invocations;
+        co_return StreamCompletion{};
+      });
+  ASSERT_TRUE(registered.ok());
+  StreamingRequest request;
+  request.protocol = Protocol::kGrpcWeb;
+  request.procedure = "/test/Chat";
+  request.headers = {{"data-bin", "AQI="}};
+  auto headers = EncodeStreamingRequest(request);
+  ASSERT_TRUE(headers.ok());
+  auto adapter = std::make_shared<test::RecordingByteStream>(
+      loop.get_executor(), std::move(*headers.value()));
+  StreamServerOptions options;
+  options.limits.max_application_metadata_bytes = 43;
+  options.send_limits.max_application_metadata_bytes = 0;
+  bool completed = false;
+  asio::co_spawn(loop, server.HandleHttpStream(adapter, options),
+                 [&](auto exception, Status status) {
+                   EXPECT_FALSE(exception);
+                   EXPECT_TRUE(status.ok()) << status.message;
+                   completed = true;
+                 });
+  loop.run();
+  ASSERT_TRUE(completed);
+  EXPECT_EQ(invocations, 0);
+  EXPECT_EQ(adapter->header_reads, 1);
+  StreamingDecoder decoder(true, false, {}, Protocol::kGrpcWeb);
+  std::string_view body = adapter->response.body;
+  auto next = decoder.ReadOne(body);
+  ASSERT_TRUE(next.ok());
+  EXPECT_FALSE(next.value()->has_value());
+  EXPECT_TRUE(body.empty());
+  auto final = decoder.Finish();
+  ASSERT_TRUE(final.ok());
+  EXPECT_EQ(final.value()->status.code, Code::kResourceExhausted);
+  EXPECT_EQ(final.value()->status.message,
+            "gRPC application metadata exceeds limit");
+}
+TEST(Rpc, ExchangeFailureValuesPreserveStatusDetails) {
+  asio::io_context loop;
+  const Status denied{Code::kPermissionDenied,
+                      "authentication denied by HTTP adapter",
+                      {{"example.Detail", "response details"}}};
+  Client client(
+      [&](HttpMessage, TransportOptions) -> asio::awaitable<Result<HttpMessage>> {
+        co_return Result<HttpMessage>(denied);
+      },
+      [&](Metadata, TransportOptions)
+          -> asio::awaitable<Result<std::shared_ptr<ByteStream>>> {
+        co_return Result<std::shared_ptr<ByteStream>>(denied);
+      });
+  int completed = 0;
+  auto check = [&](const Status& status) {
+    EXPECT_EQ(status.code, denied.code);
+    EXPECT_EQ(status.message, denied.message);
+    ASSERT_EQ(status.details.size(), 1);
+    EXPECT_EQ(status.details.front().type, denied.details.front().type);
+    EXPECT_EQ(status.details.front().value, denied.details.front().value);
+    ++completed;
+  };
+  asio::co_spawn(loop, client.Unary<Text, Text>("/test/Echo", Text{}),
+                 [&](auto exception, Response<Text> response) {
+                   EXPECT_FALSE(exception);
+                   check(response.status);
+                 });
+  asio::co_spawn(loop, client.BidiStream<Text, Text>("/test/Chat"),
+                 [&](auto exception, Result<TypedStream<Text, Text>> result) {
+                   EXPECT_FALSE(exception);
+                   check(result.status());
+                 });
+  loop.run();
+  EXPECT_EQ(completed, 2);
+}
+TEST(Rpc, UnaryExchangeInheritsCallerCancellation) {
+  asio::io_context loop;
+  asio::cancellation_signal cancel;
+  bool waiting = false;
+  bool completed = false;
+  Client client([&](HttpMessage, TransportOptions)
+                    -> asio::awaitable<Result<HttpMessage>> {
+    auto executor = co_await asio::this_coro::executor;
+    EXPECT_EQ(executor, loop.get_executor());
+    asio::steady_timer timer(executor, std::chrono::seconds(3));
+    waiting = true;
+    co_await timer.async_wait(asio::use_awaitable);
+    co_return Result<HttpMessage>{};
+  });
+  asio::co_spawn(
+      loop, client.Unary<Text, Text>("/test/Echo", Text{}),
+      asio::bind_cancellation_slot(
+          cancel.slot(), [&](auto exception, Response<Text> response) {
+            EXPECT_FALSE(exception);
+            EXPECT_EQ(response.status.code, Code::kCanceled);
+            EXPECT_EQ(response.status.message,
+                      asio::error::make_error_code(asio::error::operation_aborted)
+                          .message());
+            completed = true;
+          }));
+  loop.poll();
+  ASSERT_TRUE(waiting);
+  EXPECT_FALSE(completed);
+  cancel.emit(asio::cancellation_type::all);
+  loop.run();
+  EXPECT_TRUE(completed);
+}
+TEST(Rpc, MinimumDeadlinesFailBeforeTransport) {
+  asio::io_context loop;
+  int exchanges = 0;
+  Client client(
+      [&](HttpMessage, TransportOptions) -> asio::awaitable<Result<HttpMessage>> {
+        ++exchanges;
+        co_return Result<HttpMessage>{};
+      },
+      [&](Metadata, TransportOptions)
+          -> asio::awaitable<Result<std::shared_ptr<ByteStream>>> {
+        ++exchanges;
+        co_return Result<std::shared_ptr<ByteStream>>{};
+      });
+  CallOptions unary;
+  StreamCallOptions stream;
+  unary.transport.deadline = stream.deadline =
+      (std::chrono::steady_clock::time_point::min)();
+  int completed = 0;
+  asio::co_spawn(loop, client.Unary<Text, Text>("/test/Echo", Text{}, unary),
+                 [&](auto exception, Response<Text> response) {
+                   EXPECT_FALSE(exception);
+                   EXPECT_EQ(response.status.code, Code::kDeadlineExceeded);
+                   ++completed;
+                 });
+  asio::co_spawn(loop, client.BidiStream<Text, Text>("/test/Chat", stream),
+                 [&](auto exception, Result<TypedStream<Text, Text>> result) {
+                   EXPECT_FALSE(exception);
+                   EXPECT_EQ(result.status().code, Code::kDeadlineExceeded);
+                   ++completed;
+                 });
+  loop.run();
+  EXPECT_EQ(completed, 2);
+  EXPECT_EQ(exchanges, 0);
+}
 TEST(Rpc, DeadlineCancelsAndJoinsHandler) {
   asio::io_context loop;
   Server server;
@@ -411,6 +730,54 @@ TEST(Rpc, TypedHttp2Loopback) {
                  });
   loop.run();
   EXPECT_TRUE(done);
+}
+TEST(Rpc, RoutesStreamingWithOneHeaderReadAndSaturatesCompletionDeadline) {
+  asio::io_context loop;
+  Server server;
+  StreamingRequest request;
+  request.procedure = "/test.Service/Missing";
+  auto headers = EncodeStreamingRequest(request);
+  ASSERT_TRUE(headers.ok());
+  auto stream = std::make_shared<test::RecordingByteStream>(
+      loop.get_executor(), std::move(*headers.value()));
+  StreamServerOptions options;
+  options.completion_timeout = (std::chrono::milliseconds::max)();
+
+  bool done = false;
+  asio::co_spawn(loop, server.HandleHttpStream(stream, options),
+                 [&](auto exception, Status status) {
+                   EXPECT_FALSE(exception);
+                   EXPECT_TRUE(status.ok()) << status.message;
+                   done = true;
+                 });
+  loop.run();
+  EXPECT_TRUE(done);
+  EXPECT_EQ(stream->header_reads, 1u);
+  EXPECT_EQ(stream->deadline, (std::chrono::steady_clock::time_point::max)());
+  EXPECT_FALSE(stream->response.body.empty());
+}
+TEST(Rpc, RejectionAbortsWhenCompletionDeadlineCannotBeInstalled) {
+  asio::io_context loop;
+  Server server;
+  Metadata headers{{":method", "GET"},
+                   {":path", "/test.Service/Missing"},
+                   {"content-type", "application/connect+proto"}};
+  auto stream = std::make_shared<test::RecordingByteStream>(loop.get_executor(),
+                                                            std::move(headers));
+  stream->deadline_status = {Code::kUnavailable, "deadline setup failed", {}};
+
+  bool done = false;
+  asio::co_spawn(loop, server.HandleStream(stream),
+                 [&](auto exception, Status status) {
+                   EXPECT_FALSE(exception);
+                   EXPECT_EQ(status.code, stream->deadline_status.code);
+                   EXPECT_EQ(status.message, stream->deadline_status.message);
+                   done = true;
+                 });
+  loop.run();
+  EXPECT_TRUE(done);
+  EXPECT_TRUE(stream->canceled);
+  EXPECT_TRUE(stream->response.headers.empty());
 }
 }  // namespace
 }  // namespace connectrpc

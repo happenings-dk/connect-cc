@@ -71,8 +71,10 @@ Status Charge(size_t amount, size_t& remaining) {
 }
 Status ValidateFields(const Metadata& fields, size_t limit, bool trailers) {
   for (const auto& [name, value] : fields) {
-    if (!Token(name) || Lower(name) != name || !Value(value) ||
-        (trailers && ForbiddenTrailer(name)))
+    if (!Token(name) ||
+        std::any_of(name.begin(), name.end(),
+                    [](char c) { return c >= 'A' && c <= 'Z'; }) ||
+        !Value(value) || (trailers && ForbiddenTrailer(name)))
       return Invalid("invalid HTTP/1 field");
     for (size_t size : {name.size(), value.size(), size_t{32}}) {
       Status status = Charge(size, limit);
@@ -106,11 +108,9 @@ std::vector<std::string> ConnectionTokens(const Metadata& headers) {
   }
   return tokens;
 }
-std::string Fields(const Metadata& fields) {
-  std::string output;
+void AppendFields(std::string& output, const Metadata& fields) {
   for (const auto& [name, value] : fields)
-    output += name + ": " + value + "\r\n";
-  return output;
+    output.append(name).append(": ").append(value).append("\r\n");
 }
 }  // namespace
 class Http1Parser::Impl {
@@ -511,13 +511,14 @@ Result<std::string> Http1Encoder::Headers(const Metadata& headers,
   if (!keep_alive) fields.emplace_back("connection", "close");
   valid = ValidateFields(fields, limits_.max_metadata_bytes, false);
   if (!valid.ok()) return Result<std::string>(valid);
-  std::string output = line + Fields(fields) + "\r\n";
-  if (output.size() > limits_.max_metadata_bytes)
+  AppendFields(line, fields);
+  line.append("\r\n");
+  if (line.size() > limits_.max_metadata_bytes)
     return Result<std::string>(TooLarge());
   started_ = true;
   chunked_ = chunked;
   remaining_ = no_body ? std::optional<uint64_t>(0) : remaining;
-  return Result<std::string>(std::move(output));
+  return Result<std::string>(std::move(line));
 }
 Result<std::string> Http1Encoder::Body(std::string_view bytes) {
   if (!started_ || ended_)
@@ -547,7 +548,12 @@ Result<std::string> Http1Encoder::End(const Metadata& trailers) {
   Status valid = ValidateFields(trailers, limits_.max_metadata_bytes, true);
   if (!valid.ok()) return Result<std::string>(valid);
   ended_ = true;
-  return Result<std::string>(chunked_ ? "0\r\n" + Fields(trailers) + "\r\n"
-                                      : "");
+  std::string output;
+  if (chunked_) {
+    output = "0\r\n";
+    AppendFields(output, trailers);
+    output.append("\r\n");
+  }
+  return Result<std::string>(std::move(output));
 }
 }  // namespace connectrpc

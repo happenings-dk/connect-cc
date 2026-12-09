@@ -1,3 +1,11 @@
+#if defined(_WIN32)
+// clang-format off
+#include <winsock2.h>  // Must precede windows.h.
+#include <windows.h>
+#include <wincrypt.h>
+// clang-format on
+#endif
+
 #include "tls_native.h"
 
 #if defined(__APPLE__) || defined(_WIN32)
@@ -11,9 +19,6 @@
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
-#else
-#include <wincrypt.h>
-#include <windows.h>
 #endif
 
 namespace connectrpc::internal {
@@ -135,6 +140,7 @@ bool Verify(X509_STORE_CTX* store, bool server, const std::string& hostname) {
 }
 #endif
 int VerifyNative(X509_STORE_CTX* store, void*) {
+  X509_STORE_CTX_set_error(store, X509_V_ERR_CERT_REJECTED);
   try {
     auto* ssl = static_cast<SSL*>(X509_STORE_CTX_get_ex_data(
         store, SSL_get_ex_data_X509_STORE_CTX_idx()));
@@ -146,18 +152,16 @@ int VerifyNative(X509_STORE_CTX* store, void*) {
       if (const char* name = X509_VERIFY_PARAM_get0_host(parameters, 0))
         hostname = name;
       else {
-        char* ip = X509_VERIFY_PARAM_get1_ip_asc(parameters);
-        if (ip) {
-          hostname = ip;
-          OPENSSL_free(ip);
-        }
+        auto release = [](char* value) { OPENSSL_free(value); };
+        std::unique_ptr<char, decltype(release)> ip(
+            X509_VERIFY_PARAM_get1_ip_asc(parameters), release);
+        if (ip) hostname = ip.get();
       }
       if (hostname.empty()) return 0;
     }
-    bool verified = Verify(store, server, hostname);
-    X509_STORE_CTX_set_error(store,
-                             verified ? X509_V_OK : X509_V_ERR_CERT_REJECTED);
-    return verified ? 1 : 0;
+    if (!Verify(store, server, hostname)) return 0;
+    X509_STORE_CTX_set_error(store, X509_V_OK);
+    return 1;
   } catch (...) {
     // Never unwind through OpenSSL's C verification callback.
     X509_STORE_CTX_set_error(store, X509_V_ERR_OUT_OF_MEM);

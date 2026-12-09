@@ -6,7 +6,7 @@ find_package(Protobuf CONFIG REQUIRED)
 add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/message.pb.cc" "${CMAKE_CURRENT_BINARY_DIR}/message.pb.h"
   COMMAND protobuf::protoc --proto_path=${CMAKE_CURRENT_SOURCE_DIR}
     --cpp_out=${CMAKE_CURRENT_BINARY_DIR} message.proto
-  DEPENDS message.proto VERBATIM)
+  DEPENDS protobuf::protoc message.proto VERBATIM)
 add_executable(lite main.cc "${CMAKE_CURRENT_BINARY_DIR}/message.pb.cc")
 target_include_directories(lite PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(lite PRIVATE connectcpp::connectcpp)

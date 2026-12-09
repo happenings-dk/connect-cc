@@ -6,7 +6,7 @@ prefix, then generate and build independent projects without copying this repo.
 The CLI remembers the dependency/toolchain paths used to build the SDK.
 
 This is an independent, pre-release project. Distribution currently uses a
-source checkout; GitHub access is required while the repository is private.
+source checkout.
 There is no public registry package or stable binary ABI promise. Pin a source
 revision and dependency baseline in reproducible builds.
 
@@ -54,11 +54,29 @@ connectcpp doctor
 ```
 
 Setup builds the runtime and tools, installs the CMake package and headers, and
-records build dependency paths in `PREFIX/share/connectcpp/sdk.json`. It does not
-edit shell startup files, install system packages, or fetch unpinned code. Run the
-same bootstrap command from an updated checkout to upgrade; on Windows do this
-with `go run` or `install.ps1` so the installed executable is not running while
-it is replaced. Rebuild your applications after SDK or dependency upgrades.
+publishes `PREFIX/share/connectcpp/sdk.json` after checking the installed files.
+The local file contains `format`, `cmake_args`, and `configuration`. Setup
+records the effective `CMAKE_INSTALL_*` definitions in `cmake_args` for both
+standard and custom layouts. The CLI uses those definitions to locate its
+installed tools, libraries and headers. The `format` field describes the
+local metadata representation. When directory definitions are absent, the
+CLI uses the standard `bin`, `lib`, and `include` destinations.
+To update in place, finish builds using the prefix and run the bootstrap
+command from the desired checkout. On Windows, close the installed SDK
+tools before running `install.ps1` so the installer can replace them.
+Rebuild the SDK and each consumer together with the installed headers and
+generated bindings. The CLI refreshes the CMake configuration when setup or
+build arguments change, including when a consumer selects another SDK prefix.
+Repeating a build with the same arguments preserves the CMake cache. If a
+compiler or a dependency is replaced in place at the same path, use an empty
+build directory.
+
+For upgrades with rollback, build each SDK in its own prefix and build
+directory. Run `connectcpp doctor --prefix PATH` and build a consumer before
+switching the application to the new prefix. Keep the previous prefix
+available until the upgrade is accepted. An in-place CMake install writes
+files individually. Use distinct prefixes when consumers need uninterrupted
+access to the previous SDK during installation.
 
 For a pinned vcpkg installation, first clone and bootstrap the version in
 [DEPENDENCIES.md](DEPENDENCIES.md), then pass its toolchain file to setup:
@@ -71,11 +89,21 @@ go run ./cmd/connectcpp setup --source . \
 On Windows use the equivalent absolute Windows path and `bootstrap-vcpkg.bat`.
 `--cmake-arg` is repeatable. Use it to set `VCPKG_TARGET_TRIPLET`,
 `VCPKG_HOST_TRIPLET`, `VCPKG_INSTALLED_DIR`, `CMAKE_CXX_COMPILER`, or an explicit
-`CMAKE_PREFIX_PATH`. These toolchain/dependency locations must remain available
-for future application builds. Use a fresh `--build-dir` when changing ABI,
-compiler, architecture, or runtime variant. Do not mix SDKs for incompatible
-configurations in one prefix. The convenience CLI builds a native SDK; for
-cross-compilation, supply host generators with your normal CMake toolchain flow.
+`CMAKE_PREFIX_PATH`. Set the installation prefix and build configuration with
+`--prefix` and `--config`. The toolchain and dependency locations must remain
+available for future application builds. Use separate `--build-dir` values to
+keep multiple ABI, compiler, architecture, or runtime builds, and install
+incompatible configurations into distinct prefixes. The convenience CLI builds
+a native SDK. For cross-compilation, supply host generators with your CMake
+toolchain flow.
+
+Set `CMAKE_INSTALL_BINDIR`, `CMAKE_INSTALL_LIBDIR`, or
+`CMAKE_INSTALL_INCLUDEDIR` with `--cmake-arg` to use a custom layout.
+Relative directories are under the SDK prefix. CMake uses absolute directories
+as supplied, so choose distinct absolute destinations when keeping multiple
+SDKs. Add the configured binary directory to `PATH`. Use `--prefix` for
+`build` and `doctor` when the binary directory is outside the prefix.
+Consumer builds use their own CMake install destinations.
 
 ## Create a project
 
@@ -110,6 +138,13 @@ it, but the SDK and dependencies must provide compatible Debug libraries on
 platforms that require them. `doctor` checks tools
 and installed files; the build is the actual dependency/compile check.
 
+On Unix, interrupting or terminating the CLI cancels the active build command
+and processes in its group. A tool that starts a separate group or session can
+outlive that cancellation. If a descendant holds a captured output pipe open
+after the command exits, the bounded wait ends and the CLI terminates its
+remaining group. On Windows, the CLI cancels the immediate command and bounds
+the wait for captured output pipes.
+
 ## Existing CMake project
 
 ```cmake
@@ -129,10 +164,15 @@ link imported message implementations automatically. List those messages or link
 the library that owns them. Generated files live in the build tree and imported
 schema changes trigger regeneration. The helper selects Lite message generation
 when the installed SDK uses Lite; see [PROTOBUF_LITE.md](PROTOBUF_LITE.md).
+Use the grouped generation workflow for a collision check across multiple
+service schemas. [Code generation](CODEGEN.md)
 
 For manual CMake use, set `CMAKE_PREFIX_PATH` to the SDK prefix and dependency
 prefixes (or use the matching vcpkg/Conan toolchain). The generator is found in
-the SDK's `bin`; override `CONNECTCPP_PROTOC_GEN` for a separate host generator.
+the SDK's tool directory before other search paths. Set `CONNECTCPP_PROTOC_GEN`
+to use a separate host generator. An SDK installed without the tools searches
+the normal CMake program paths. To discard a cached generator path from an
+older SDK, pass `-UCONNECTCPP_PROTOC_GEN` when reconfiguring the consumer.
 The CLI's `sdk.json` records the equivalent dependency arguments for inspection.
 
 The Go module path is `github.com/happenings-dk/connect-cc`. In environments with

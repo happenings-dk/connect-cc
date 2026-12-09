@@ -66,7 +66,7 @@ template <typename T>
 asio::awaitable<T> Run(asio::awaitable<T> operation,
                        std::shared_ptr<std::atomic<bool>> canceled) {
   co_await asio::this_coro::throw_if_cancelled(false);
-  if (canceled->load(std::memory_order_relaxed))
+  if (canceled && canceled->load(std::memory_order_relaxed))
     co_return Failure<T>::Make({Code::kCanceled, "operation canceled", {}});
   co_return co_await std::move(operation);
 }
@@ -85,9 +85,11 @@ class Initiate {
     auto allocator = asio::get_associated_allocator(handler);
     auto slot = asio::get_associated_cancellation_slot(handler);
     // co_spawn can report an exception if canceled before coroutine startup.
-    // Record that signal independently of the caller-owned slot's state. The
-    // completion may run on another executor, so the marker is atomic.
-    auto canceled = std::allocate_shared<std::atomic<bool>>(allocator, false);
+    // A connected slot needs its own marker. The completion may run on
+    // another executor, so the marker is atomic.
+    std::shared_ptr<std::atomic<bool>> canceled;
+    if (slot.is_connected())
+      canceled = std::allocate_shared<std::atomic<bool>>(allocator, false);
     asio::cancellation_state cancellation(
         slot,
         [canceled](asio::cancellation_type type) {
@@ -101,7 +103,7 @@ class Initiate {
                                                              T result) mutable {
       if (exception) {
         result = Failure<T>::Make(
-            canceled->load(std::memory_order_relaxed)
+            canceled && canceled->load(std::memory_order_relaxed)
                 ? Status{Code::kCanceled, "operation canceled", {}}
                 : Status{Code::kInternal, "unexpected coroutine failure", {}});
       }

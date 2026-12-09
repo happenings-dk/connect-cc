@@ -14,6 +14,57 @@
 
 namespace connectrpc {
 namespace {
+TEST(Tls, RejectsMalformedOptionsBeforeReplacingTrust) {
+  asio::ssl::context context(asio::ssl::context::tls_client);
+  TlsOptions options;
+  options.trust_file = CONNECTCPP_TEST_CERT;
+  ASSERT_TRUE(ConfigureTlsContext(context, false, options).ok());
+  const auto* roots = SSL_CTX_get_cert_store(context.native_handle());
+
+  options.alpn = static_cast<TlsAlpn>(-1);
+  EXPECT_EQ(ConfigureTlsContext(context, false, options).code,
+            Code::kInvalidArgument);
+  EXPECT_EQ(SSL_CTX_get_cert_store(context.native_handle()), roots);
+
+  options.alpn = TlsAlpn::kHttp2;
+  options.trust_file.append(1, '\0');
+  options.trust_file.append(".pem");
+  EXPECT_EQ(ConfigureTlsContext(context, false, options).code,
+            Code::kInvalidArgument);
+  EXPECT_EQ(SSL_CTX_get_cert_store(context.native_handle()), roots);
+}
+TEST(Tls, ReplacesPendingClientPeerIdentity) {
+  asio::io_context loop;
+  asio::ssl::context context(asio::ssl::context::tls_client);
+  asio::ssl::stream<asio::ip::tcp::socket> stream(loop, context);
+  SSL* ssl = stream.native_handle();
+  auto* parameters = SSL_get0_param(ssl);
+
+  ASSERT_TRUE(ConfigureTlsClient(stream, "first.example").ok());
+  EXPECT_STREQ(SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name),
+               "first.example");
+  EXPECT_EQ(
+      ConfigureTlsClient(stream, "rejected.example", static_cast<TlsAlpn>(-1))
+          .code,
+      Code::kInvalidArgument);
+  EXPECT_STREQ(SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name),
+               "first.example");
+
+  ASSERT_TRUE(ConfigureTlsClient(stream, "127.0.0.1").ok());
+  EXPECT_EQ(SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name), nullptr);
+  EXPECT_EQ(X509_VERIFY_PARAM_get0_host(parameters, 0), nullptr);
+  char* ip = X509_VERIFY_PARAM_get1_ip_asc(parameters);
+  EXPECT_STREQ(ip, "127.0.0.1");
+  OPENSSL_free(ip);
+
+  ASSERT_TRUE(ConfigureTlsClient(stream, "second.example").ok());
+  EXPECT_STREQ(X509_VERIFY_PARAM_get0_host(parameters, 0), "second.example");
+  EXPECT_STREQ(SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name),
+               "second.example");
+  ip = X509_VERIFY_PARAM_get1_ip_asc(parameters);
+  EXPECT_EQ(ip, nullptr);
+  OPENSSL_free(ip);
+}
 TEST(Tls, ExplicitAlpnNegotiationAndFallback) {
   for (TlsAlpn server_policy :
        {TlsAlpn::kHttp2, TlsAlpn::kHttp1, TlsAlpn::kHttp2OrHttp1}) {
@@ -87,6 +138,9 @@ TEST(Tls, ExplicitAlpnNegotiationAndFallback) {
               asio::as_tuple(asio::use_awaitable));
           EXPECT_EQ(!handshake_error, !advertise || overlap);
           if (!handshake_error) {
+            EXPECT_EQ(
+                ConfigureTlsClient(client, "localhost", client_policy).code,
+                Code::kFailedPrecondition);
             auto protocol = NegotiatedTlsProtocol(client, client_policy);
             if (!advertise && client_policy == TlsAlpn::kHttp2) {
               EXPECT_EQ(protocol.status().code, Code::kUnavailable);

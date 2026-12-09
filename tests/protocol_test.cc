@@ -47,8 +47,7 @@ TEST(Envelope, EmptyAndCoalesced) {
 }
 TEST(Envelope, RejectsInvalidFlagsAndLengthBeforeBody) {
   for (std::string bytes :
-       {std::string("\x04\x03\0\0\0\0\x03\0\0\0\0\x03\0\0\0\0\x03\0\0\0\0", 5),
-        std::string("\0\xff\xff\xff\xff", 5)}) {
+       {std::string("\x04\0\0\0\0", 5), std::string("\0\xff\xff\xff\xff", 5)}) {
     EnvelopeDecoder decoder(Protocol::kConnect, 16);
     EXPECT_FALSE(decoder
                      .Feed(bytes,

@@ -164,5 +164,46 @@ TEST(Http2, GoawayRejectsNewStreams) {
   EXPECT_EQ((*client.value())->Request({}, "").status().code,
             Code::kUnavailable);
 }
+TEST(Http2, ClientGoawayPreservesAcceptedRequest) {
+  std::vector<HttpMessage> responses;
+  auto client = Http2Session::Create(Http2Session::Role::kClient, 1024, 1024,
+                                     [&responses](HttpMessage response) {
+                                       responses.push_back(std::move(response));
+                                     });
+  std::vector<HttpMessage> requests;
+  int failures = 0;
+  auto server = Http2Session::Create(
+      Http2Session::Role::kServer, 1024, 1024,
+      [&requests](HttpMessage request) {
+        requests.push_back(std::move(request));
+      },
+      [&failures](int32_t, Status) { ++failures; });
+  ASSERT_TRUE(client.ok());
+  ASSERT_TRUE(server.ok());
+  auto id = (*client.value())
+                ->Request({{":method", "POST"},
+                           {":scheme", "http"},
+                           {":authority", "localhost"},
+                           {":path", "/echo"}},
+                          "request");
+  ASSERT_TRUE(id.ok());
+  auto request = (*client.value())->Drain();
+  ASSERT_TRUE(request.ok());
+  ASSERT_TRUE((*server.value())->Receive(*request.value()).ok());
+  ASSERT_EQ(requests.size(), 1);
+
+  ASSERT_TRUE((*client.value())->Shutdown().ok());
+  auto goaway = (*client.value())->Drain();
+  ASSERT_TRUE(goaway.ok());
+  ASSERT_TRUE((*server.value())->Receive(*goaway.value()).ok());
+  EXPECT_EQ(failures, 0);
+  ASSERT_TRUE(
+      (*server.value())->Respond(*id.value(), {{":status", "200"}}, "ok").ok());
+  auto response = (*server.value())->Drain();
+  ASSERT_TRUE(response.ok());
+  ASSERT_TRUE((*client.value())->Receive(*response.value()).ok());
+  ASSERT_EQ(responses.size(), 1);
+  EXPECT_EQ(responses.front().body, "ok");
+}
 }  // namespace
 }  // namespace connectrpc

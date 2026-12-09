@@ -6,6 +6,8 @@
 #include <string_view>
 #include <utility>
 
+#include "deadline_internal.h"
+
 namespace connectrpc {
 namespace {
 std::string Lower(std::string_view input) {
@@ -113,8 +115,8 @@ bool AllowedRequestHeaders(const Metadata& headers,
   return true;
 }
 
-// Shares the underlying transport because its read, write, and close observer
-// can be pending concurrently. Only response-header emission is intercepted.
+// Retains the request headers already read by the policy. The underlying
+// transport stays shared while its read, write and close observer are pending.
 class CorsByteStream final : public ByteStream {
  public:
   CorsByteStream(std::shared_ptr<ByteStream> stream,
@@ -127,7 +129,7 @@ class CorsByteStream final : public ByteStream {
   }
   HttpVersion http_version() const override { return stream_->http_version(); }
   asio::awaitable<Result<Metadata>> ReadHeaders() override {
-    return stream_->ReadHeaders();
+    return ReturnHeaders(request_);
   }
   asio::awaitable<Result<std::optional<std::string>>> Read() override {
     return stream_->Read();
@@ -169,6 +171,9 @@ class CorsByteStream final : public ByteStream {
   asio::awaitable<Status> Cancel() override { return stream_->Cancel(); }
 
  private:
+  static asio::awaitable<Result<Metadata>> ReturnHeaders(Metadata headers) {
+    co_return Result<Metadata>(std::move(headers));
+  }
   std::shared_ptr<ByteStream> stream_;
   std::shared_ptr<const CorsPolicy> policy_;
   Metadata request_;
@@ -189,7 +194,7 @@ asio::awaitable<Status> ServeCors(std::shared_ptr<const CorsPolicy> policy,
         std::move(stream), std::move(policy), std::move(*headers.value())));
   }
   Status status =
-      co_await stream->SetDeadline(std::chrono::steady_clock::now() + timeout);
+      co_await stream->SetDeadline(internal_deadline::After(timeout));
   if (status.ok())
     status = co_await stream->SendHeaders(std::move(preflight->headers));
   if (status.ok()) status = co_await stream->CloseSend({});

@@ -13,7 +13,6 @@ function(connectcpp_generate)
   endif()
   get_filename_component(root "${ARG_PROTO_ROOT}" ABSOLUTE)
   set(output "${CMAKE_CURRENT_BINARY_DIR}/${ARG_TARGET}_generated")
-  file(MAKE_DIRECTORY "${output}")
   set(imports "--proto_path=${root}")
   if(connectcpp_PROTOBUF_LITE)
     get_target_property(protobuf_includes protobuf::libprotobuf-lite INTERFACE_INCLUDE_DIRECTORIES)
@@ -33,8 +32,17 @@ function(connectcpp_generate)
     endif()
   endforeach()
   if(ARG_SERVICES)
-    find_program(CONNECTCPP_PROTOC_GEN NAMES protoc-gen-connect-cpp
-      HINTS "${_CONNECTCPP_TOOL_DIR}" REQUIRED)
+    set(plugin "${CONNECTCPP_PROTOC_GEN}")
+    if(NOT plugin)
+      # Prefer the generator shipped with this runtime when multiple SDKs are
+      # installed. Search again on reconfigure when the chosen SDK changes.
+      find_program(_connectcpp_generator NAMES protoc-gen-connect-cpp
+        PATHS "${_CONNECTCPP_TOOL_DIR}" NO_DEFAULT_PATH NO_CACHE)
+      if(NOT _connectcpp_generator)
+        find_program(_connectcpp_generator NAMES protoc-gen-connect-cpp REQUIRED NO_CACHE)
+      endif()
+      set(plugin "${_connectcpp_generator}")
+    endif()
   endif()
   set(schemas ${ARG_SERVICES} ${ARG_MESSAGES})
   list(REMOVE_DUPLICATES schemas)
@@ -53,12 +61,12 @@ function(connectcpp_generate)
     set(plugin_dep)
     if(schema IN_LIST ARG_SERVICES)
       list(APPEND files "${output}/${stem}.connect.cc" "${output}/${stem}.connect.h")
-      set(plugin_args "--connect-cpp_out=${output}" "--plugin=protoc-gen-connect-cpp=${CONNECTCPP_PROTOC_GEN}")
-      set(plugin_dep "${CONNECTCPP_PROTOC_GEN}")
+      set(plugin_args "--connect-cpp_out=${output}" "--plugin=protoc-gen-connect-cpp=${plugin}")
+      set(plugin_dep "${plugin}")
     endif()
     get_filename_component(parent "${output}/${stem}" DIRECTORY)
-    file(MAKE_DIRECTORY "${parent}")
     add_custom_command(OUTPUT ${files}
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${parent}"
       COMMAND protobuf::protoc ${imports} "--cpp_out=${cpp_output}" ${plugin_args}
         "--dependency_out=${output}/${stem}.d" "${root}/${schema}"
       DEPENDS "${root}/${schema}" protobuf::protoc ${plugin_dep}

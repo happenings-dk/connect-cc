@@ -104,11 +104,10 @@ class ConnectCppConan(conan.ConanFile):
     def package_info(self) -> None:
         """Uses the same CMake target name as the native installation."""
         self.cpp_info.libs = ["connectcpp"]
-        self.cpp_info.defines = ["ASIO_STANDALONE"]
         protobuf_component = "libprotobuf"
         if self.options.protobuf_lite:
             protobuf_component = "libprotobuf-lite"
-            self.cpp_info.defines.append("CONNECTCPP_PROTOBUF_LITE=1")
+            self.cpp_info.defines = ["CONNECTCPP_PROTOBUF_LITE=1"]
         self.cpp_info.requires = [
             f"protobuf::{protobuf_component}", "asio::asio", "openssl::ssl",
             "abseil::absl_strings", "llhttp::llhttp", "libnghttp2::nghttp2",

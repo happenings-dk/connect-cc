@@ -34,7 +34,8 @@ class ManagedTransport {
   asio::awaitable<Result<std::shared_ptr<ByteStream>>> Open(
       Metadata headers, TransportOptions options = {});
   // Stops admission, cancels dials, drains RPCs and joins connection tasks.
-  // Deadline expiration aborts connections. Concurrent Close is rejected.
+  // Deadline expiration aborts connections. A concurrent Close is rejected.
+  // Later calls return the result of the completed Close.
   asio::awaitable<Status> Close(std::chrono::steady_clock::time_point deadline);
 
  private:

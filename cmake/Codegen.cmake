@@ -1,10 +1,13 @@
 find_program(CONNECTCPP_GO go REQUIRED)
 set(CONNECTCPP_PLUGIN "${CMAKE_CURRENT_BINARY_DIR}/bin/protoc-gen-connect-cpp${CMAKE_EXECUTABLE_SUFFIX}")
+# Tool builds also run from source archives and Git worktrees. Use module
+# metadata without requiring Go to discover the surrounding checkout.
 add_custom_command(OUTPUT "${CONNECTCPP_PLUGIN}"
   COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/bin"
-  COMMAND "${CONNECTCPP_GO}" build -trimpath -o "${CONNECTCPP_PLUGIN}" ./cmd/protoc-gen-connect-cpp
+  COMMAND "${CONNECTCPP_GO}" build -buildvcs=false -trimpath
+    -o "${CONNECTCPP_PLUGIN}" ./cmd/protoc-gen-connect-cpp
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-  DEPENDS cmd/protoc-gen-connect-cpp/main.go internal/codegen/generate.go go.mod go.sum
+  DEPENDS "${CONNECTCPP_GO}" cmd/protoc-gen-connect-cpp/main.go internal/codegen/generate.go go.mod go.sum
   VERBATIM)
 add_custom_target(connectcpp_codegen ALL DEPENDS "${CONNECTCPP_PLUGIN}")
 install(PROGRAMS "${CONNECTCPP_PLUGIN}" DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -13,9 +16,10 @@ file(GLOB_RECURSE connectcpp_tool_sources CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/internal/tool/*" "${CMAKE_CURRENT_SOURCE_DIR}/cmd/connectcpp/*")
 add_custom_command(OUTPUT "${CONNECTCPP_CLI}"
   COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/bin"
-  COMMAND "${CONNECTCPP_GO}" build -trimpath -o "${CONNECTCPP_CLI}" ./cmd/connectcpp
+  COMMAND "${CONNECTCPP_GO}" build -buildvcs=false -trimpath
+    -o "${CONNECTCPP_CLI}" ./cmd/connectcpp
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-  DEPENDS ${connectcpp_tool_sources} go.mod go.sum
+  DEPENDS "${CONNECTCPP_GO}" ${connectcpp_tool_sources} go.mod go.sum
   VERBATIM)
 add_custom_target(connectcpp_cli ALL DEPENDS "${CONNECTCPP_CLI}")
 install(PROGRAMS "${CONNECTCPP_CLI}" DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -30,7 +34,8 @@ if(BUILD_TESTING AND NOT CONNECTCPP_PROTOBUF_LITE)
       --cpp_out=${generated} --connect-cpp_out=${generated}
       --plugin=protoc-gen-connect-cpp=${CONNECTCPP_PLUGIN}
       test/v1/echo.proto shared/v1/types.proto
-    DEPENDS "${CONNECTCPP_PLUGIN}" tests/proto/test/v1/echo.proto tests/proto/shared/v1/types.proto
+    DEPENDS protobuf::protoc "${CONNECTCPP_PLUGIN}"
+      tests/proto/test/v1/echo.proto tests/proto/shared/v1/types.proto
     VERBATIM)
   target_sources(connectcpp_test PRIVATE tests/generated_test.cc
     "${generated}/test/v1/echo.connect.cc" "${generated}/test/v1/echo.pb.cc"
@@ -46,7 +51,7 @@ if(BUILD_TESTING AND NOT CONNECTCPP_PROTOBUF_LITE)
     COMMAND protobuf::protoc --proto_path=${CMAKE_CURRENT_SOURCE_DIR}/tests/proto
       --cpp_out=${generated} --connect-cpp_out=${generated}
       --plugin=protoc-gen-connect-cpp=${CONNECTCPP_PLUGIN} interop/v1/service.proto
-    DEPENDS "${CONNECTCPP_PLUGIN}" tests/proto/interop/v1/service.proto
+    DEPENDS protobuf::protoc "${CONNECTCPP_PLUGIN}" tests/proto/interop/v1/service.proto
     VERBATIM)
   add_executable(connectcpp_interop tests/interop_main.cc
     "${generated}/interop/v1/service.connect.cc" "${generated}/interop/v1/service.pb.cc")
@@ -59,7 +64,7 @@ if(BUILD_TESTING AND NOT CONNECTCPP_PROTOBUF_LITE)
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/bin"
     COMMAND "${CONNECTCPP_GO}" test -c -race -o "${interop_go_test}" ./internal/interop
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    DEPENDS internal/interop/interop_test.go go.mod go.sum
+    DEPENDS "${CONNECTCPP_GO}" internal/interop/interop_test.go go.mod go.sum
     VERBATIM)
   add_custom_target(connectcpp_interop_go_test ALL DEPENDS "${interop_go_test}")
   add_test(NAME Interop.Go COMMAND ${CMAKE_COMMAND} -E env
@@ -76,7 +81,8 @@ if(BUILD_TESTING AND NOT CONNECTCPP_PROTOBUF_LITE)
       --cpp_out=${generated} --connect-cpp_out=${generated}
       --plugin=protoc-gen-connect-cpp=${CONNECTCPP_PLUGIN}
       test/v1/edition.proto shared/v1/edition.proto
-    DEPENDS "${CONNECTCPP_PLUGIN}" tests/proto/test/v1/edition.proto tests/proto/shared/v1/edition.proto
+    DEPENDS protobuf::protoc "${CONNECTCPP_PLUGIN}"
+      tests/proto/test/v1/edition.proto tests/proto/shared/v1/edition.proto
     VERBATIM)
   target_sources(connectcpp_test PRIVATE tests/editions_test.cc
     "${generated}/test/v1/edition.connect.cc" "${generated}/test/v1/edition.pb.cc"
