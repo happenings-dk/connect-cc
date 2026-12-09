@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "connectrpc/byte_stream.h"
-#include "connectrpc/http2.h"
+#include "connectrpc/http_message.h"
 #include "connectrpc/status.h"
 
 namespace connectrpc {

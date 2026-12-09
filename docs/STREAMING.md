@@ -20,6 +20,12 @@ same engine on their exclusively owned connections. All client calls capture
 their exchange before suspension. Unary `TransportOptions::max_body_bytes`
 currently bounds both request and response; streaming has independent limits.
 
+Exchange functions should report failures as `Result` values. If a function
+throws an Asio system error when called or while awaited, `Client` returns
+`canceled` for `operation_aborted` or `unavailable` for other system errors,
+with the error code's message. Other exceptions become `internal`. A stream
+exchange must return a non-null `ByteStream` on success.
+
 - `ServerStream<Input, Output>(procedure, input, options)` sends the single
   request and half-closes it, then returns a typed response stream.
 - `ClientStream<Input, Output>(procedure, options)` returns a typed stream for
@@ -30,7 +36,11 @@ currently bounds both request and response; streaming has independent limits.
 
 `StreamCallOptions` controls metadata, codec, gzip, response gzip acceptance,
 deadline, and message/decompression/metadata limits. `limits` bounds incoming
-responses; `send_limits` independently bounds outgoing requests. Streaming call
+responses and `send_limits` independently bounds outgoing requests. For unary
+calls, set `CallOptions::transport.deadline`. For streaming calls, set
+`StreamCallOptions::deadline`. Both are absolute `steady_clock` time points and
+default to `time_point::max()` for no deadline. The streaming call forwards its
+deadline to the exchange in `TransportOptions`. Streaming call
 operations capture their exchange before suspension, so the `Client` object need
 not outlive them. An early server error is retained even when a large single
 request is interrupted by the server. Automatic retries remain absent.

@@ -12,6 +12,7 @@
 #include "absl/strings/escaping.h"
 #include "connectrpc/grpc_protocol.h"
 #include "connectrpc/grpc_web_protocol.h"
+#include "interceptor_internal.h"
 
 namespace connectrpc {
 namespace {
@@ -101,10 +102,18 @@ class ConnectMessageStream::Impl {
   asio::any_io_executor executor() const { return executor_; }
   ~Impl() {
     if (client_ && hooks_) {
-      if (eof_) hooks_->ResponseTrailers(completion_.trailers);
-      hooks_->Complete(eof_           ? completion_.status
-                       : !error_.ok() ? error_
-                                      : Canceled());
+      if (eof_) {
+        try {
+          hooks_->ResponseTrailers(completion_.trailers);
+        } catch (...) {
+          // A trailer observer cannot prevent completion during teardown.
+        }
+        hooks_->Complete(completion_.status);
+      } else if (!error_.ok()) {
+        hooks_->Complete(error_);
+      } else {
+        hooks_->Complete(Canceled());
+      }
     }
   }
   void SetInterceptors(std::shared_ptr<internal_interceptor::Call> hooks) {

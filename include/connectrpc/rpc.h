@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "connectrpc/byte_stream.h"
 #include "connectrpc/interceptor.h"
 #include "connectrpc/message_stream.h"
 #include "connectrpc/unary.h"
@@ -34,8 +35,12 @@ struct Request {
 // The exchange supplies HTTP transport and adds :scheme/:authority as needed.
 // The transport owns request bytes until it completes. Each call retains its
 // exchange independently of the Client object's lifetime.
+// Exchanges should report failures as Result values. A thrown system error
+// becomes canceled for operation_aborted or unavailable for other I/O errors.
+// Other exceptions become internal errors.
 using UnaryExchange = std::function<asio::awaitable<Result<HttpMessage>>(
     HttpMessage, TransportOptions)>;
+// A successful stream exchange returns an opened, non-null byte stream.
 using StreamExchange =
     std::function<asio::awaitable<Result<std::shared_ptr<ByteStream>>>(
         Metadata, TransportOptions)>;
@@ -44,6 +49,7 @@ struct StreamCallOptions {
   Metadata headers;
   bool compress = false;
   bool accept_gzip = true;
+  // Absolute steady-clock deadline. The maximum time point means no deadline.
   std::chrono::steady_clock::time_point deadline =
       (std::chrono::steady_clock::time_point::max)();
   StreamLimits limits;       // Incoming response limits.
@@ -87,6 +93,21 @@ class Client {
                                           MethodOptions method = {}) const;
 
  private:
+  static asio::awaitable<Status> StartInterceptors(
+      const std::vector<Interceptor>& interceptors, CallInfo info,
+      Metadata& headers, std::shared_ptr<internal_interceptor::Call>& hooks);
+  static void ObserveMessage(internal_interceptor::Call& hooks,
+                             bool outbound, size_t bytes);
+  static void CompleteInterceptors(internal_interceptor::Call& hooks,
+                                   const Status& status);
+  static void FinishInterceptors(internal_interceptor::Call& hooks,
+                                 Metadata& headers, Metadata& trailers,
+                                 const Status& status);
+  static asio::awaitable<Result<HttpMessage>> RunExchange(
+      const UnaryExchange& exchange, HttpMessage request,
+      TransportOptions options);
+  static asio::awaitable<Result<std::shared_ptr<ByteStream>>> RunExchange(
+      const StreamExchange& exchange, Metadata headers, TransportOptions options);
   static asio::awaitable<UnaryResponse> ExchangeFramedUnary(
       StreamExchange exchange, std::string procedure, std::string payload,
       CallOptions options);
@@ -280,7 +301,7 @@ asio::awaitable<Result<TypedStream<Input, Output>>> Client::OpenStream(
   using Opened = Result<TypedStream<Input, Output>>;
   std::shared_ptr<internal_interceptor::Call> hooks;
   auto fail = [&](Status status) {
-    if (hooks) hooks->Complete(status);
+    if (hooks) CompleteInterceptors(*hooks, status);
     return Opened(std::move(status));
   };
   if (!exchange)
@@ -301,21 +322,19 @@ asio::awaitable<Result<TypedStream<Input, Output>>> Client::OpenStream(
   request.text = options.grpc_web_text;
   request.accept_text = options.grpc_web_text;
   if (!interceptors.empty()) {
-    auto created = internal_interceptor::Call::Create(
-        interceptors, {request.procedure, shape, options.protocol,
-                       options.codec, true, false, options.deadline});
-    if (!created.ok()) co_return fail(created.status());
-    hooks = std::move(*created.value());
-    auto metadata = co_await hooks->Start(std::move(request.headers));
-    if (!metadata.ok()) co_return fail(metadata.status());
-    request.headers = std::move(*metadata.value());
+    CallInfo info{request.procedure, shape, options.protocol, options.codec,
+                  true, false, options.deadline};
+    Status status = co_await StartInterceptors(
+        interceptors, std::move(info), request.headers, hooks);
+    if (!status.ok()) co_return fail(std::move(status));
   }
   auto headers = EncodeStreamingRequest(request);
   if (!headers.ok()) co_return fail(headers.status());
   TransportOptions transport;
   transport.deadline = options.deadline;
   transport.max_metadata_bytes = options.limits.max_metadata_bytes;
-  auto bytes = co_await exchange(std::move(*headers.value()), transport);
+  auto bytes = co_await RunExchange(exchange, std::move(*headers.value()),
+                                    transport);
   if (!bytes.ok()) co_return fail(bytes.status());
   const auto after_open = co_await asio::this_coro::cancellation_state;
   if (after_open.cancelled() != asio::cancellation_type::none) {
@@ -340,7 +359,7 @@ asio::awaitable<Result<TypedStream<Input, Output>>> Client::OpenStream(
         auto response_headers = co_await stream.ReadHeaders();
         if (response_headers.ok()) co_return Opened(std::move(stream));
       }
-      if (hooks) hooks->Complete(sent);
+      if (hooks) CompleteInterceptors(*hooks, sent);
       co_await stream.Cancel();
       co_return fail(sent);
     }
@@ -365,11 +384,9 @@ asio::awaitable<Response<Output>> Client::InvokeUnary(
   Response<Output> response;
   std::shared_ptr<internal_interceptor::Call> hooks;
   auto finish = [&] {
-    if (hooks) {
-      hooks->ResponseHeaders(response.headers);
-      hooks->ResponseTrailers(response.trailers);
-      hooks->Complete(response.status);
-    }
+    if (hooks)
+      FinishInterceptors(*hooks, response.headers, response.trailers,
+                         response.status);
     return std::move(response);
   };
   if (!exchange && !stream_exchange) {
@@ -390,21 +407,12 @@ asio::awaitable<Response<Output>> Client::InvokeUnary(
     co_return finish();
   }
   if (!interceptors.empty()) {
-    auto created = internal_interceptor::Call::Create(
-        interceptors,
-        {procedure, StreamShape::kUnary, options.protocol, options.codec, true,
-         options.use_get, options.transport.deadline});
-    if (!created.ok()) {
-      response.status = created.status();
-      co_return finish();
-    }
-    hooks = std::move(*created.value());
-    auto metadata = co_await hooks->Start(std::move(options.headers));
-    if (!metadata.ok()) {
-      response.status = metadata.status();
-      co_return finish();
-    }
-    options.headers = std::move(*metadata.value());
+    CallInfo info{procedure, StreamShape::kUnary, options.protocol,
+                  options.codec, true, options.use_get,
+                  options.transport.deadline};
+    response.status = co_await StartInterceptors(
+        interceptors, std::move(info), options.headers, hooks);
+    if (!response.status.ok()) co_return finish();
   }
   auto bytes = options.use_get
                    ? EncodeDeterministicMessage(input, options.codec)
@@ -414,7 +422,7 @@ asio::awaitable<Response<Output>> Client::InvokeUnary(
     co_return finish();
   }
   UnaryResponse decoded;
-  if (hooks) hooks->Message(true, bytes.value()->size());
+  if (hooks) ObserveMessage(*hooks, true, bytes.value()->size());
   if (options.protocol != Protocol::kConnect) {
     decoded = co_await ExchangeFramedUnary(std::move(stream_exchange),
                                            std::move(procedure),
@@ -428,10 +436,11 @@ asio::awaitable<Response<Output>> Client::InvokeUnary(
     }
     Result<HttpMessage> wire;
     if (exchange) {
-      wire = co_await exchange(std::move(*request.value()), options.transport);
+      wire = co_await RunExchange(exchange, std::move(*request.value()),
+                                  options.transport);
     } else {
-      auto opened = co_await stream_exchange(
-          std::move(request.value()->headers), options.transport);
+      auto opened = co_await RunExchange(
+          stream_exchange, std::move(request.value()->headers), options.transport);
       if (!opened.ok()) {
         response.status = opened.status();
         co_return finish();
@@ -451,7 +460,7 @@ asio::awaitable<Response<Output>> Client::InvokeUnary(
   response.trailers = std::move(decoded.trailers);
   response.status = std::move(decoded.status);
   if (response.status.ok()) {
-    if (hooks) hooks->Message(false, decoded.payload.size());
+    if (hooks) ObserveMessage(*hooks, false, decoded.payload.size());
     Output output;
     response.status = DecodeMessage(decoded.payload, options.codec, output);
     if (response.status.ok())

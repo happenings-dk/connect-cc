@@ -5,10 +5,9 @@
 #include <string>
 #include <string_view>
 
+#include "connectrpc/byte_stream.h"
 #include "connectrpc/codec.h"
 #include "connectrpc/envelope.h"
-#include "connectrpc/http2.h"
-#include "connectrpc/transport.h"
 
 namespace connectrpc {
 enum class Idempotency { kUnknown, kIdempotent, kNoSideEffects };
@@ -22,6 +21,7 @@ struct CallOptions {
   Codec codec = Codec::kProtobuf;
   Metadata headers;
   bool compress = false;
+  // transport.deadline is the absolute unary call deadline sent to the exchange.
   TransportOptions transport;
   Protocol protocol = Protocol::kConnect;
   // Base64 request body and text response negotiation; requires kGrpcWeb.

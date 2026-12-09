@@ -10,7 +10,7 @@
 
 #include "connectrpc/codec.h"
 #include "connectrpc/envelope.h"
-#include "connectrpc/http2.h"
+#include "connectrpc/http_message.h"
 #include "connectrpc/status.h"
 
 namespace connectrpc {

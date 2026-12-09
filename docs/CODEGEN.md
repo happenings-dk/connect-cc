@@ -27,12 +27,16 @@ The plugin is installed in `bin` when built.
 For service `test.v1.Echo`, the generated API lives in
 `connectrpc::generated::test::v1` and contains:
 
-- `EchoClient`, constructed with a reference to a runtime `connectrpc::Client`.
+- `EchoClient`, which owns a runtime `connectrpc::Client`. Pass an existing
+  client to copy it or pass a temporary to move it into the stub.
 - `EchoHandler`, an abstract coroutine interface to implement.
 - `RegisterEchoHandler(server, handler)`, which checks every method for conflicts
   before registering any method. Register services before starting the server.
 
-All referenced runtime clients, servers, and handlers must outlive their calls.
+An operation returned by the stub retains its transport hooks and interceptors.
+Keep any objects borrowed by those hooks alive while calls are in progress.
+Registered servers and handlers must outlive their calls.
+Regenerate and rebuild both binding files to adopt the owning client layout.
 Message classes remain Google's generated classes in their normal namespaces.
 Client methods return Asio awaitables. Unary and server-streaming methods accept
 their single request by value; client-streaming and bidi methods accept only

@@ -159,6 +159,23 @@ Keep `greeter` and `server` alive until every serving operation has joined.
 For clients, [ManagedTransport](MANAGED_TRANSPORT.md) supplies URL dialing, TLS
 and connection pooling. Applications own the event loop and server listener.
 
+The generated bindings and `connectrpc/rpc.h` expose the typed RPC API. Include
+`connectrpc/http_message.h` for the transport-neutral `Metadata` and
+`HttpMessage` types and `connectrpc/byte_stream.h` for the transport interface
+and `TransportOptions`. Include the connection or TLS header explicitly when
+using the corresponding bundled transport API. All asynchronous entry points
+use standalone Asio types.
+
+If your application already owns an HTTP implementation, create a
+`connectrpc::Client` with its `UnaryExchange` and/or `StreamExchange`.
+A unary exchange sends one complete Connect unary request. A stream exchange
+opens a `ByteStream` for streaming, framed gRPC and gRPC-Web unary, and
+Connect unary when the unary exchange is absent. The adapter supplies the
+origin's scheme and authority as needed and implements the byte-stream
+cancellation, deadline and flow-control contract. On the server, use
+`Server::Handle` for complete Connect unary messages or
+`Server::HandleHttpStream` for an accepted byte stream.
+
 The following lower-level integration is useful when your application already
 manages sockets. Given an already-connected `asio::ip::tcp::socket`, create an
 `HttpConnection` with the appropriate role and explicit cleartext HTTP version:
@@ -247,9 +264,10 @@ connectrpc::Async(executor, client.Greet(std::move(request), options),
     });
 ```
 
-Include `"connectrpc/callback.h"`. Keep the runtime, generated stub and captured
-application state alive until completion. Callbacks do not create threads or
-run the event loop for you. [Callbacks](CALLBACKS.md) explains executors,
+Include `"connectrpc/callback.h"`. Each generated stub stores a runtime value,
+and an initiated RPC retains its exchange independently. Keep the executor
+running and keep resources referenced by the exchange or completion callback
+alive until completion. [Callbacks](CALLBACKS.md) explains executors,
 cancellation slots and all four streaming patterns.
 
 ## 7. Link and shut down cleanly

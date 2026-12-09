@@ -36,6 +36,14 @@ management, [`message_stream.h`](../include/connectrpc/message_stream.h) for
 stream operations, and [`status.h`](../include/connectrpc/status.h) for errors.
 The runtime does not currently publish a separate generated API-reference site.
 
+Applications with an existing HTTP stack can use `rpc.h` and generated stubs
+with a `UnaryExchange` or `StreamExchange`. The exchange contracts use
+`HttpMessage` and `Metadata` from `http_message.h`, and `ByteStream` and
+`TransportOptions` from `byte_stream.h`. Include `transport.h` explicitly for
+the built-in socket-based unary HTTP/2 helpers, or `http_connection.h` for the
+bundled persistent HTTP connections. The typed RPC API still uses standalone
+Asio awaitables and Protobuf messages.
+
 ## Building and verifying
 
 | Guide | What it covers |

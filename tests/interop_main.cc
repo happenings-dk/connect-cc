@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <string_view>
 
+#include "connectrpc/transport.h"
 #include "interop/v1/service.connect.h"
 
 namespace {

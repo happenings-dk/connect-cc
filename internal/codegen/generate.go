@@ -125,13 +125,13 @@ func generateService(header, source *strings.Builder, service protoreflect.Servi
 	client := name + "Client"
 	handler := name + "Handler"
 	methods := methodNames(service)
-	fmt.Fprintf(header, "// The runtime client must outlive this stub and all calls.\nclass %s {\n public:\n  explicit %s(::connectrpc::Client& client) : client_(client) {}\n", client, client)
+	fmt.Fprintf(header, "// This stub owns its runtime client.\nclass %s {\n public:\n  explicit %s(::connectrpc::Client client) : client_(std::move(client)) {}\n", client, client)
 	for i := 0; i < service.Methods().Len(); i++ {
 		method := service.Methods().Get(i)
 		api := describeMethod(method)
 		fmt.Fprintf(header, "  ::asio::awaitable<%s> %s(%s%s options = {}) const;\n", api.clientResult, methods[i], api.clientRequest, api.options)
 	}
-	header.WriteString(" private:\n  ::connectrpc::Client& client_;\n};\n")
+	header.WriteString(" private:\n  ::connectrpc::Client client_;\n};\n")
 	fmt.Fprintf(header, "// Implementations and the server must outlive registered calls.\nclass %s {\n public:\n  virtual ~%s() = default;\n", handler, handler)
 	for i := 0; i < service.Methods().Len(); i++ {
 		method := service.Methods().Get(i)

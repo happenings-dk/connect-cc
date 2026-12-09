@@ -135,8 +135,8 @@ asio::awaitable<Status> Call(std::string url, std::string name) {
       co_await asio::this_coro::executor, std::move(url), transport_options);
   if (!created.ok()) co_return created.status();
   auto transport = *created.value();
-  auto runtime = transport->MakeClient();
-  connectrpc::generated::greet::v1::GreetServiceClient client(runtime);
+  connectrpc::generated::greet::v1::GreetServiceClient client(
+      transport->MakeClient());
   greet::v1::GreetRequest request;
   request.set_name(name);
   connectrpc::CallOptions options;

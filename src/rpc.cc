@@ -4,21 +4,52 @@
 #include <asio/bind_cancellation_slot.hpp>
 #include <asio/cancellation_signal.hpp>
 #include <asio/co_spawn.hpp>
+#include <asio/error.hpp>
 #include <asio/experimental/channel.hpp>
 #include <asio/steady_timer.hpp>
 #include <asio/strand.hpp>
+#include <asio/system_error.hpp>
 #include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
 #include <memory>
+#include <type_traits>
 #include <utility>
 
 #include "absl/strings/escaping.h"
 #include "connectrpc/grpc_protocol.h"
 #include "connectrpc/grpc_web_protocol.h"
 #include "get_internal.h"
+#include "interceptor_internal.h"
 
 namespace connectrpc {
 namespace {
+// Await in the caller's coroutine chain to retain its executor and
+// cancellation state. The try block also covers synchronous initiation.
+template <typename Value, typename Exchange, typename Request>
+asio::awaitable<Result<Value>> InvokeExchange(const Exchange& exchange,
+                                              Request request,
+                                              TransportOptions options) {
+  try {
+    auto result = co_await exchange(std::move(request), options);
+    if constexpr (std::is_same_v<Value, std::shared_ptr<ByteStream>>) {
+      if (result.ok() && !*result.value()) {
+        co_return Result<Value>(
+            {Code::kFailedPrecondition, "missing byte stream", {}});
+      }
+    }
+    co_return result;
+  } catch (const asio::system_error& exception) {
+    const auto& error = exception.code();
+    co_return Result<Value>(
+        {error == asio::error::operation_aborted ? Code::kCanceled
+                                                 : Code::kUnavailable,
+         error.message(), {}});
+  } catch (...) {
+    co_return Result<Value>(
+        {Code::kInternal, "unexpected transport exchange failure", {}});
+  }
+}
+
 struct HttpResult {
   Status status;
   HttpMessage message;
@@ -232,6 +263,45 @@ asio::awaitable<Status> SendHttpResponse(std::shared_ptr<ByteStream> transport,
   co_return sent;
 }
 }  // namespace
+asio::awaitable<Status> Client::StartInterceptors(
+    const std::vector<Interceptor>& interceptors, CallInfo info,
+    Metadata& headers, std::shared_ptr<internal_interceptor::Call>& hooks) {
+  co_await asio::this_coro::throw_if_cancelled(false);
+  auto created = internal_interceptor::Call::Create(interceptors,
+                                                    std::move(info));
+  if (!created.ok()) co_return created.status();
+  hooks = std::move(*created.value());
+  auto metadata = co_await hooks->Start(std::move(headers));
+  if (!metadata.ok()) co_return metadata.status();
+  headers = std::move(*metadata.value());
+  co_return Status{};
+}
+void Client::ObserveMessage(internal_interceptor::Call& hooks, bool outbound,
+                            size_t bytes) {
+  hooks.Message(outbound, bytes);
+}
+void Client::CompleteInterceptors(internal_interceptor::Call& hooks,
+                                  const Status& status) {
+  hooks.Complete(status);
+}
+void Client::FinishInterceptors(internal_interceptor::Call& hooks,
+                                Metadata& headers, Metadata& trailers,
+                                const Status& status) {
+  hooks.ResponseHeaders(headers);
+  hooks.ResponseTrailers(trailers);
+  hooks.Complete(status);
+}
+asio::awaitable<Result<HttpMessage>> Client::RunExchange(
+    const UnaryExchange& exchange, HttpMessage request,
+    TransportOptions options) {
+  return InvokeExchange<HttpMessage>(exchange, std::move(request), options);
+}
+asio::awaitable<Result<std::shared_ptr<ByteStream>>> Client::RunExchange(
+    const StreamExchange& exchange, Metadata headers, TransportOptions options) {
+  return InvokeExchange<std::shared_ptr<ByteStream>>(exchange,
+                                                     std::move(headers),
+                                                     options);
+}
 asio::awaitable<UnaryResponse> Client::ExchangeFramedUnary(
     StreamExchange exchange, std::string procedure, std::string payload,
     CallOptions options) {
@@ -262,8 +332,8 @@ asio::awaitable<UnaryResponse> Client::ExchangeFramedUnary(
     response.status = headers.status();
     co_return response;
   }
-  auto bytes =
-      co_await exchange(std::move(*headers.value()), options.transport);
+  auto bytes = co_await RunExchange(exchange, std::move(*headers.value()),
+                                    options.transport);
   if (!bytes.ok()) {
     response.status = bytes.status();
     co_return response;

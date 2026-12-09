@@ -9,16 +9,16 @@
 #include "test/v1/echo.pb.h"
 
 namespace connectrpc::generated::test::v1 {
-// The runtime client must outlive this stub and all calls.
+// This stub owns its runtime client.
 class EchoClient {
  public:
-  explicit EchoClient(::connectrpc::Client& client) : client_(client) {}
+  explicit EchoClient(::connectrpc::Client client) : client_(std::move(client)) {}
   ::asio::awaitable<::connectrpc::Response<::shared::v1::Outer_Nested>> Say(::shared::v1::Outer_Nested request, ::connectrpc::CallOptions options = {}) const;
   ::asio::awaitable<::connectrpc::Response<::shared::v1::class_>> class_(::shared::v1::class_ request, ::connectrpc::CallOptions options = {}) const;
   ::asio::awaitable<::connectrpc::Response<::shared::v1::class_>> class_Rpc(::shared::v1::class_ request, ::connectrpc::CallOptions options = {}) const;
   ::asio::awaitable<::connectrpc::Response<::shared::v1::Outer_Nested>> EchoClientRpc(::shared::v1::Outer_Nested request, ::connectrpc::CallOptions options = {}) const;
  private:
-  ::connectrpc::Client& client_;
+  ::connectrpc::Client client_;
 };
 // Implementations and the server must outlive registered calls.
 class EchoHandler {
@@ -30,13 +30,13 @@ class EchoHandler {
   virtual ::asio::awaitable<::connectrpc::Response<::shared::v1::Outer_Nested>> EchoClientRpc(::connectrpc::Request<::shared::v1::Outer_Nested> request) = 0;
 };
 ::connectrpc::Status RegisterEchoHandler(::connectrpc::Server& server, EchoHandler& handler);
-// The runtime client must outlive this stub and all calls.
+// This stub owns its runtime client.
 class MirrorClient {
  public:
-  explicit MirrorClient(::connectrpc::Client& client) : client_(client) {}
+  explicit MirrorClient(::connectrpc::Client client) : client_(std::move(client)) {}
   ::asio::awaitable<::connectrpc::Response<::shared::v1::Outer_Nested>> Say(::shared::v1::Outer_Nested request, ::connectrpc::CallOptions options = {}) const;
  private:
-  ::connectrpc::Client& client_;
+  ::connectrpc::Client client_;
 };
 // Implementations and the server must outlive registered calls.
 class MirrorHandler {
@@ -45,15 +45,15 @@ class MirrorHandler {
   virtual ::asio::awaitable<::connectrpc::Response<::shared::v1::Outer_Nested>> Say(::connectrpc::Request<::shared::v1::Outer_Nested> request) = 0;
 };
 ::connectrpc::Status RegisterMirrorHandler(::connectrpc::Server& server, MirrorHandler& handler);
-// The runtime client must outlive this stub and all calls.
+// This stub owns its runtime client.
 class StreamingClient {
  public:
-  explicit StreamingClient(::connectrpc::Client& client) : client_(client) {}
+  explicit StreamingClient(::connectrpc::Client client) : client_(std::move(client)) {}
   ::asio::awaitable<::connectrpc::Result<::connectrpc::TypedStream<::shared::v1::Outer_Nested, ::shared::v1::class_>>> Expand(::shared::v1::Outer_Nested request, ::connectrpc::StreamCallOptions options = {}) const;
   ::asio::awaitable<::connectrpc::Result<::connectrpc::TypedStream<::shared::v1::Outer_Nested, ::shared::v1::class_>>> Collect(::connectrpc::StreamCallOptions options = {}) const;
   ::asio::awaitable<::connectrpc::Result<::connectrpc::TypedStream<::shared::v1::Outer_Nested, ::shared::v1::class_>>> Chat(::connectrpc::StreamCallOptions options = {}) const;
  private:
-  ::connectrpc::Client& client_;
+  ::connectrpc::Client client_;
 };
 // Implementations and the server must outlive registered calls.
 class StreamingHandler {

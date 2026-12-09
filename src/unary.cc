@@ -313,11 +313,11 @@ Result<HttpMessage> EncodeUnaryRequest(std::string procedure,
         {Code::kResourceExhausted, "message exceeds limit", {}});
   if (options.transport.deadline !=
       std::chrono::steady_clock::time_point::max()) {
-    auto remaining =
-        options.transport.deadline - std::chrono::steady_clock::now();
-    if (remaining <= remaining.zero())
+    const auto now = std::chrono::steady_clock::now();
+    if (options.transport.deadline <= now)
       return Result<HttpMessage>(
           {Code::kDeadlineExceeded, "deadline exceeded", {}});
+    const auto remaining = options.transport.deadline - now;
     auto milliseconds =
         std::chrono::ceil<std::chrono::milliseconds>(remaining).count();
     request.headers.emplace_back(

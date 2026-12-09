@@ -11,6 +11,7 @@
 
 #include "conformance/adapter.h"
 #include "connectrpc/tls.h"
+#include "connectrpc/transport.h"
 
 namespace connectrpc::conformance_adapter {
 namespace {

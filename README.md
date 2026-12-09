@@ -106,8 +106,8 @@ auto created = connectrpc::ManagedTransport::Create(
     co_await asio::this_coro::executor, "https://api.example.com");
 if (!created.ok()) co_return created.status();
 auto transport = *created.value();
-auto runtime = transport->MakeClient();
-connectrpc::generated::greet::v1::GreetServiceClient client(runtime);
+connectrpc::generated::greet::v1::GreetServiceClient client(
+    transport->MakeClient());
 greet::v1::GreetRequest request;
 request.set_name("World");
 
@@ -120,6 +120,11 @@ auto closed = co_await transport->Close(
     std::chrono::steady_clock::now() + std::chrono::seconds(2));
 co_return response.status.ok() ? closed : response.status;
 ```
+
+The generated client owns its RPC runtime value. Keep the managed transport
+and its executor alive through the call and joined shutdown. Applications
+that already own an HTTP stack can supply a `UnaryExchange` and/or
+`StreamExchange` directly through `connectrpc/rpc.h`.
 
 The [getting started guide](docs/GETTING_STARTED.md) covers building, generating
 these bindings and connecting the RPC API to Asio. The

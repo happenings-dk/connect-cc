@@ -15,8 +15,8 @@ auto created = connectrpc::ManagedTransport::Create(
     co_await asio::this_coro::executor, "https://api.example.com");
 if (!created.ok()) co_return created.status();
 auto transport = *created.value();
-auto runtime = transport->MakeClient();
-connectrpc::generated::greet::v1::GreetServiceClient client(runtime);
+connectrpc::generated::greet::v1::GreetServiceClient client(
+    transport->MakeClient());
 
 greet::v1::GreetRequest request;
 request.set_name("World");
@@ -28,10 +28,11 @@ auto closed = co_await transport->Close(
 co_return response.status.ok() ? closed : response.status;
 ```
 
-Keep the transport alive until its client calls finish. `Close` stops admission,
-cancels outstanding dials, drains RPCs to the supplied deadline and joins
-connection tasks. Destruction requests cancellation; it cannot synchronously
-join asynchronous work. Keep the executor running until `Close` returns.
+The generated stub owns the runtime returned by `MakeClient()`. Keep the
+managed pool alive while using its clients and through `Close`. `Close` stops
+admission, cancels outstanding dials, drains RPCs to the supplied deadline and
+joins connection tasks. Destruction requests cancellation. Keep the executor
+running until `Close` returns to join asynchronous work.
 Server listeners and handler lifetimes remain application-owned.
 
 ## Connection policy
