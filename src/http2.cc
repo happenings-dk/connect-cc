@@ -47,8 +47,9 @@ struct Http2Session::Impl {
     if (stream.failed) return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
     if (name_len > self.max_metadata - stream.metadata_bytes ||
         value_len > self.max_metadata - stream.metadata_bytes - name_len) {
-      self.Fail(frame->hd.stream_id,
-                {Code::kResourceExhausted, "metadata exceeds limit", {}});
+      self.Fail(
+          frame->hd.stream_id,
+          {Code::kResourceExhausted, "HTTP/2 wire metadata exceeds limit", {}});
       return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
     }
     stream.metadata_bytes += name_len + value_len;
@@ -77,8 +78,9 @@ struct Http2Session::Impl {
     if (frame->hd.type == NGHTTP2_GOAWAY) {
       self.draining = true;
       for (auto& [id, stream] : self.streams) {
-        if (id > frame->goaway.last_stream_id ||
-            frame->goaway.error_code != 0) {
+        // The peer's last-stream ID refers to streams we initiated.
+        if (frame->goaway.error_code != NGHTTP2_NO_ERROR ||
+            (self.role == Role::kClient && id > frame->goaway.last_stream_id)) {
           self.Fail(id, {Code::kUnavailable, "peer sent GOAWAY", {}});
         }
       }
@@ -121,6 +123,7 @@ struct Http2Session::Impl {
 namespace {
 std::vector<nghttp2_nv> Headers(Metadata& metadata) {
   std::vector<nghttp2_nv> headers;
+  headers.reserve(metadata.size());
   for (auto& [name, value] : metadata) {
     headers.push_back({reinterpret_cast<uint8_t*>(name.data()),
                        reinterpret_cast<uint8_t*>(value.data()), name.size(),
@@ -136,7 +139,8 @@ Status ValidateMetadata(const Metadata& metadata, size_t limit) {
   for (const auto& [name, value] : metadata) {
     if (name.size() > limit - total ||
         value.size() > limit - total - name.size()) {
-      return {Code::kResourceExhausted, "metadata exceeds limit", {}};
+      return {
+          Code::kResourceExhausted, "HTTP/2 wire metadata exceeds limit", {}};
     }
     if (!nghttp2_check_header_name(
             reinterpret_cast<const uint8_t*>(name.data()), name.size()) ||

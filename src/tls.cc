@@ -65,6 +65,13 @@ Status ConfigureTlsContext(asio::ssl::context& context, bool server,
                            const TlsOptions& options) {
   if (options.trust != TlsTrust::kSystem && options.trust != TlsTrust::kOpenSsl)
     return {Code::kInvalidArgument, "invalid TLS trust policy", {}};
+  if (Offers(options.alpn).empty())
+    return {Code::kInvalidArgument, "invalid TLS ALPN policy", {}};
+  for (const auto* file : {&options.trust_file, &options.certificate_file,
+                           &options.private_key_file}) {
+    if (file->find('\0') != std::string::npos)
+      return {Code::kInvalidArgument, "invalid TLS file path", {}};
+  }
   bool has_certificate =
       !options.certificate_file.empty() || !options.certificate_pem.empty();
   bool has_key =
@@ -127,8 +134,6 @@ Status ConfigureTlsContext(asio::ssl::context& context, bool server,
              : asio::ssl::verify_peer,
       error);
   if (error) return TlsError(error);
-  if (Offers(options.alpn).empty())
-    return {Code::kInvalidArgument, "invalid TLS ALPN policy", {}};
   if (server) {
     // Use noncapturing callbacks so the context never retains an options
     // pointer whose lifetime could end before a later handshake.
@@ -171,6 +176,14 @@ Status ConfigureTlsClient(asio::ssl::stream<asio::ip::tcp::socket>& stream,
   if (hostname.empty() || hostname.find('\0') != std::string::npos) {
     return {Code::kInvalidArgument, "invalid TLS hostname", {}};
   }
+  std::string_view offers = Offers(alpn);
+  if (offers.empty())
+    return {Code::kInvalidArgument, "invalid TLS ALPN policy", {}};
+  SSL* ssl = stream.native_handle();
+  if (!SSL_in_before(ssl))
+    return {Code::kFailedPrecondition,
+            "TLS stream handshake has already started",
+            {}};
   asio::error_code error;
   stream.set_verify_mode(asio::ssl::verify_peer, error);
   if (error) return TlsError(error);
@@ -178,21 +191,22 @@ Status ConfigureTlsClient(asio::ssl::stream<asio::ip::tcp::socket>& stream,
                              error);
   if (error) return TlsError(error);
   asio::ip::make_address(hostname, error);
-  int identity =
-      error ? X509_VERIFY_PARAM_set1_host(
-                  SSL_get0_param(stream.native_handle()), hostname.c_str(), 0)
-            : X509_VERIFY_PARAM_set1_ip_asc(
-                  SSL_get0_param(stream.native_handle()), hostname.c_str());
-  if (identity != 1)
+  const bool dns = static_cast<bool>(error);
+  auto* parameters = SSL_get0_param(ssl);
+  // The DNS and IP parameters are independent. Replace both on each call so
+  // a pending stream can be retargeted without retaining its original peer.
+  bool identity =
+      dns ? X509_VERIFY_PARAM_set1_ip(parameters, nullptr, 0) &&
+                X509_VERIFY_PARAM_set1_host(parameters, hostname.c_str(), 0)
+          : X509_VERIFY_PARAM_set1_host(parameters, nullptr, 0) &&
+                X509_VERIFY_PARAM_set1_ip_asc(parameters, hostname.c_str());
+  if (!identity)
     return {Code::kInvalidArgument, "cannot set TLS peer identity", {}};
-  if (error &&
-      SSL_set_tlsext_host_name(stream.native_handle(), hostname.c_str()) != 1) {
+  const char* server_name = dns ? hostname.c_str() : nullptr;
+  if (SSL_set_tlsext_host_name(ssl, server_name) != 1) {
     return {Code::kInternal, "cannot set TLS server name", {}};
   }
-  std::string_view offers = Offers(alpn);
-  if (offers.empty())
-    return {Code::kInvalidArgument, "invalid TLS ALPN policy", {}};
-  if (SSL_set_alpn_protos(stream.native_handle(),
+  if (SSL_set_alpn_protos(ssl,
                           reinterpret_cast<const unsigned char*>(offers.data()),
                           static_cast<unsigned int>(offers.size())) != 0) {
     return {Code::kInternal, "cannot set TLS ALPN", {}};

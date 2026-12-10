@@ -1,7 +1,7 @@
 #ifndef CONNECTCPP_SRC_GET_INTERNAL_H_
 #define CONNECTCPP_SRC_GET_INTERNAL_H_
 
-#include "connectrpc/http2.h"
+#include "connectrpc/http_message.h"
 #include "connectrpc/status.h"
 
 namespace connectrpc::internal_get {

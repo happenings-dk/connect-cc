@@ -60,9 +60,8 @@ ctest --test-dir build -L conformance --output-on-failure
 This downloads the pinned suite and Go dependencies. Go 1.26+ is required.
 Conformance is off by default for runtime-only consumers.
 
-CTest executes client and server modes for each of the five profiles: **ten
-CTest entries**, within the full **236-entry** test suite. The 8,698 official
-cases are nested within those entries and must not be added to the CTest count.
+CTest executes client and server modes for each of the five profiles. These
+ten entries contain 8,698 individual conformance cases.
 
 For diagnosis, select an individual profile and case family:
 
@@ -80,7 +79,7 @@ failures; release evidence must include the complete promised profiles.
 
 | Area | Additional coverage |
 | --- | --- |
-| Generated bindings | Golden output, malformed generator requests, naming collisions, imported/nested/optional messages, Editions 2023–2024, Lite classes, all shapes and callback calls |
+| Generated bindings | Golden output, malformed generator requests, naming collisions, imported/nested/optional messages, Editions 2023 and 2024, Lite classes, all shapes and callback calls. The pinned source build also exercises Edition 2026 with custom C++ namespaces. |
 | Cross-language RPC | C++ client to connect-go and connect-go client to C++, both codecs, compression, metadata, trailers, large messages and typed errors |
 | Framing and limits | Fragmented/coalesced input, malformed headers/envelopes, bounded allocation/decompression, concatenated gzip members and ordered encoding preferences |
 | Transport lifecycle | Multiplexing, flow control, slow peers, early responses, resets, deadline/cancellation races, trailers, queue bounds and joined shutdown |

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -122,6 +123,8 @@ Result<std::string> Transform(std::string_view bytes, size_t limit,
                       : inflateInit2(&stream, 31);
   if (code != Z_OK)
     return Result<std::string>({Code::kInternal, "gzip init failed", {}});
+  const std::unique_ptr<z_stream, decltype(&deflateEnd)> cleanup(
+      &stream, compress ? &deflateEnd : &inflateEnd);
   stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(bytes.data()));
   stream.avail_in = static_cast<uInt>(bytes.size());
   std::string output;
@@ -150,10 +153,6 @@ Result<std::string> Transform(std::string_view bytes, size_t limit,
   if (status.ok() && (code != Z_STREAM_END || stream.avail_in != 0)) {
     status = {Code::kInvalidArgument, "invalid or trailing gzip data", {}};
   }
-  if (compress)
-    deflateEnd(&stream);
-  else
-    inflateEnd(&stream);
   if (!status.ok()) return Result<std::string>(std::move(status));
   return Result<std::string>(std::move(output));
 }

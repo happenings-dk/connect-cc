@@ -12,8 +12,9 @@ release status.
 | [Getting started](GETTING_STARTED.md) | Build/install, a first schema, generated calls and transport setup |
 | [Managed transport](MANAGED_TRANSPORT.md) | URL dialing, connection reuse, capacity, deadlines and joined shutdown |
 | [Protobuf Lite](PROTOBUF_LITE.md) | Binary message codecs, Lite-only builds and package options |
-| [Code generation](CODEGEN.md) | protoc/Buf, generated signatures, namespaces, schema support and GET eligibility |
+| [Code generation](CODEGEN.md) | Grouped protoc and Buf generation, generated signatures, namespaces and schema support |
 | [Streaming](STREAMING.md) | All RPC shapes, byte/message streams, backpressure, lifetime and shutdown |
+| [Byte-stream adapters](BYTE_STREAM_CONTRACT.md) | Cancellation, early responses, shutdown and adapter qualification |
 | [Callbacks](CALLBACKS.md) | Completion tokens, all four shapes, executors, allocators and cancellation |
 | [Interceptors](INTERCEPTORS.md) | Authentication, metadata hooks, observation and per-call ownership |
 | [Examples](../examples/README.md) | Executable examples built against the installed package |
@@ -24,7 +25,7 @@ release status.
 | --- | --- |
 | [HTTP/1.1](HTTP1.md) | Keep-alive, chunking, stream restrictions and connection lifecycle |
 | [TLS negotiation](TLS_NEGOTIATION.md) | Certificate verification, ALPN, HTTP version selection and mTLS |
-| [gRPC](GRPC.md) | HTTP/2, deadlines, status, trailers and typed error details |
+| [gRPC](GRPC.md) | HTTP/2, metadata budgets, helper signatures, status, trailers and typed error details |
 | [gRPC-Web](GRPC_WEB.md) | Binary/text framing, incremental base64 and body trailers |
 | [Connect GET](GET.md) | Side-effect-free methods, deterministic query encoding and limits |
 | [Browser CORS](CORS.md) | Allowed origins, preflight, credentials and exposed metadata |
@@ -36,17 +37,26 @@ management, [`message_stream.h`](../include/connectrpc/message_stream.h) for
 stream operations, and [`status.h`](../include/connectrpc/status.h) for errors.
 The runtime does not currently publish a separate generated API-reference site.
 
+Applications with an existing HTTP stack can use `rpc.h` and generated stubs
+with a `UnaryExchange` or `StreamExchange`. The exchange contracts use
+`HttpMessage` and `Metadata` from `http_message.h`, and `ByteStream` and
+`TransportOptions` from `byte_stream.h`. Include `transport.h` explicitly for
+the built-in socket-based unary HTTP/2 helpers, or `http_connection.h` for the
+bundled persistent HTTP connections. The typed RPC API still uses standalone
+Asio awaitables and Protobuf messages.
+
 ## Building and verifying
 
 | Guide | What it covers |
 | --- | --- |
 | [Dependencies](DEPENDENCIES.md) | Pinned versions, supported compiler baseline and ABI constraints |
 | [Packaging](PACKAGING.md) | Local vcpkg/Conan recipes and independent CMake consumers |
+| [C++ qualification](BYTE_STREAM_CONTRACT.md#run-the-c-qualification-suite) | Adapter lifecycle tests, public helper signatures and metadata budgets |
 | [Conformance](CONFORMANCE.md) | Official suite revision, capability profiles and reproduction commands |
 | [Hosted verification](HOSTED_VERIFICATION.md) | Executed compiler/platform checks and links to CI evidence |
 | [Sanitizers](SANITIZERS.md) | Separate ASan/UBSan and TSan builds, dependency instrumentation |
 | [Fuzzing](FUZZING.md) | Parser harness, corpus, limits and campaign results |
-| [Benchmarks](BENCHMARKS.md) | Reproduction, raw measurements and comparison limits |
+| [Benchmarks](BENCHMARKS.md) | Loopback profiling, reproduction and comparison limits |
 | [Contributing](../CONTRIBUTING.md) | Development and review workflow |
 
 ## Project scope

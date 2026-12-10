@@ -16,6 +16,7 @@
 #include "connectrpc/tls.h"
 #include "google/protobuf/wrappers.pb.h"
 #include "gtest/gtest.h"
+#include "recording_byte_stream.h"
 
 namespace connectrpc {
 namespace {
@@ -205,6 +206,44 @@ TEST(Cors, ValidatesConfiguration) {
   options.max_age = std::chrono::seconds(1);
   options.completion_timeout = std::chrono::milliseconds(0);
   EXPECT_FALSE(CorsPolicy::Create(options).ok());
+}
+TEST(Cors, SharesInitialHeaderSnapshotAndSaturatesPreflightDeadline) {
+  asio::io_context loop;
+  auto options = Options();
+  options.completion_timeout = (std::chrono::milliseconds::max)();
+  auto policy = CorsPolicy::Create(options);
+  ASSERT_TRUE(policy.ok());
+  const Metadata headers{{":method", "POST"},
+                         {":path", "/test.Service/Echo"},
+                         {"origin", "https://web.example"}};
+  auto ordinary =
+      std::make_shared<test::RecordingByteStream>(loop.get_executor(), headers);
+  auto preflight = std::make_shared<test::RecordingByteStream>(
+      loop.get_executor(), PreflightHeaders());
+  size_t handled = 0;
+  auto handler = policy.value()->Wrap(
+      [&](std::shared_ptr<ByteStream> stream) -> asio::awaitable<Status> {
+        for (int i = 0; i < 2; ++i) {
+          auto read = co_await stream->ReadHeaders();
+          if (!read.ok()) co_return read.status();
+          EXPECT_EQ(*read.value(), headers);
+        }
+        ++handled;
+        co_return Status{};
+      });
+  auto complete = [](auto exception, Status status) {
+    EXPECT_FALSE(exception);
+    EXPECT_TRUE(status.ok()) << status.message;
+  };
+  asio::co_spawn(loop, handler(ordinary), complete);
+  asio::co_spawn(loop, handler(preflight), complete);
+  loop.run();
+  EXPECT_EQ(handled, 1u);
+  EXPECT_EQ(ordinary->header_reads, 1u);
+  EXPECT_EQ(preflight->header_reads, 1u);
+  EXPECT_EQ(Header(preflight->response.headers, ":status"), "204");
+  EXPECT_EQ(preflight->deadline,
+            (std::chrono::steady_clock::time_point::max)());
 }
 
 template <typename Connection>

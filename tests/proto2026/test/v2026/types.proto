@@ -1,0 +1,12 @@
+// types.proto | tests/proto2026/test/v2026/types.proto | rev 0.1.0
+edition = "2026";
+
+package test.v2026.payload;
+
+import option "google/protobuf/cpp_options.proto";
+
+option (pb.file.cpp).namespace = "connectcpp_fixture::payload";
+
+export message Imported {
+  string value = 1;
+}

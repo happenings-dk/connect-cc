@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "connectrpc/codec.h"
+#include "connectrpc/unary.h"
 #include "gtest/gtest.h"
 
 namespace connectrpc {
@@ -49,6 +50,11 @@ TEST(StreamingProtocol, TerminalStatusDetailsAndMetadata) {
   completion.trailers = {{"cost", "1"}, {"cost", "2"}, {"data-bin", "AQI"}};
   auto wire = EncodeEndStream(completion);
   ASSERT_TRUE(wire.ok());
+  auto unary_error = EncodeError(completion.status);
+  ASSERT_TRUE(unary_error.ok());
+  EXPECT_EQ(std::string_view(*wire.value()).substr(5),
+            "{\"error\":" + *unary_error.value() +
+                R"(,"metadata":{"cost":["1","2"],"data-bin":["AQI"]}})");
   StreamingDecoder decoder(true, false);
   std::string_view bytes = *wire.value();
   auto value = decoder.ReadOne(bytes);

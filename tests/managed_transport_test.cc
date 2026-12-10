@@ -1,9 +1,11 @@
+// managed_transport_test.cc | tests/managed_transport_test.cc | rev 0.1.0
 #include "connectrpc/managed_transport.h"
 
 #include <asio/as_tuple.hpp>
 #include <asio/bind_cancellation_slot.hpp>
 #include <asio/cancellation_signal.hpp>
 #include <asio/co_spawn.hpp>
+#include <asio/experimental/channel.hpp>
 #include <asio/io_context.hpp>
 #include <asio/steady_timer.hpp>
 #include <asio/use_awaitable.hpp>
@@ -119,6 +121,7 @@ TEST_P(ManagedConnectionTest, ReuseIdleExpiryAndJoinedShutdown) {
                   .ok());
   int accepted = 0, joined = 0, completed = 0;
   bool accept_joined = false;
+  asio::experimental::channel<void(asio::error_code)> joined_sessions(loop, 2);
   auto accept = [&]() -> asio::awaitable<void> {
     for (;;) {
       auto [error, socket] =
@@ -137,17 +140,19 @@ TEST_P(ManagedConnectionTest, ReuseIdleExpiryAndJoinedShutdown) {
             std::move(socket), HttpConnection::Role::kServer, version);
       EXPECT_TRUE(connected.ok()) << connected.status().message;
       if (!connected.ok()) co_return;
-      asio::co_spawn(loop,
-                     ServeHttpConnection(*connected.value(),
-                                         [&server](auto stream) {
-                                           return server.HandleHttpStream(
-                                               std::move(stream));
-                                         }),
-                     [&](auto exception, Status status) {
-                       EXPECT_FALSE(exception);
-                       EXPECT_TRUE(status.ok()) << status.message;
-                       ++joined;
-                     });
+      asio::co_spawn(
+          loop,
+          ServeHttpConnection(*connected.value(),
+                              [&server](auto stream) {
+                                return server.HandleHttpStream(
+                                    std::move(stream));
+                              }),
+          [&](auto exception, Status status) {
+            EXPECT_FALSE(exception);
+            EXPECT_TRUE(status.ok()) << status.message;
+            ++joined;
+            EXPECT_TRUE(joined_sessions.try_send(asio::error_code{}));
+          });
     }
   };
   asio::steady_timer watchdog(loop);
@@ -219,15 +224,18 @@ TEST_P(ManagedConnectionTest, ReuseIdleExpiryAndJoinedShutdown) {
       }
       EXPECT_EQ(accepted, i < 2 ? 1 : 2);
       if (i == 1) {
-        asio::steady_timer pause(loop);
-        pause.expires_after(100ms);
-        co_await pause.async_wait(asio::as_tuple(asio::use_awaitable));
+        auto [error] = co_await joined_sessions.async_receive(
+            asio::as_tuple(asio::use_awaitable));
+        EXPECT_FALSE(error);
         EXPECT_EQ(joined, 1);
       }
     }
     auto closed =
         co_await transport->Close(std::chrono::steady_clock::now() + 1s);
     EXPECT_TRUE(closed.ok()) << closed.message;
+    auto closed_again =
+        co_await transport->Close(std::chrono::steady_clock::now());
+    EXPECT_TRUE(closed_again.ok()) << closed_again.message;
     auto denied = co_await client.Unary<Message, Message>("/test/Say", message);
     EXPECT_EQ(denied.status.code, Code::kUnavailable);
     asio::error_code ignored;

@@ -2,6 +2,7 @@
 /install*/
 /.ci-vcpkg/
 /vcpkg_installed/
+/vendor/
 /bin/
 .DS_Store
 __pycache__/

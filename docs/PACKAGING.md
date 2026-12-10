@@ -6,6 +6,56 @@ applications when dependency versions or compiler settings change. The recipes
 and verification scripts do not publish repositories, releases or registry
 entries.
 
+## Install packages built from pinned sources
+
+The alternate source workflow builds the dependencies into a CMake prefix and
+installs Connect C++ into an SDK prefix. Downstream CMake builds need both
+prefixes because the SDK export names its dependency targets. Use the matching
+compiler, architecture and C++ runtime for the dependency prefix, SDK and
+consumer. Give Linux, MinGW-w64 UCRT and MSVC builds distinct build and install
+directories.
+
+For the native Linux build in the installation guide, configure the example
+with the SDK and dependency prefixes. The example uses the same xPack compiler
+as the SDK. [Build from pinned sources](INSTALLATION.md#build-from-pinned-sources)
+
+```sh
+build="$PWD/build-source"
+xpack="/absolute/path/to/xpack-gcc-15.2.0-1"
+cmake -S examples/consumer -B "$build/consumer" -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$xpack/bin/g++" \
+  -DCMAKE_PREFIX_PATH="$build/install;$build/deps"
+cmake --build "$build/consumer"
+"$build/consumer/consumer"
+```
+
+The installed Connect C++ SDK is consumed through
+`find_package(connectcpp CONFIG REQUIRED)` and `connectcpp::connectcpp`.
+
+To build a Lite SDK against the same source dependencies, configure a fresh
+build using `-DCONNECTCPP_SOURCE_DEPS_PREFIX="$build/deps"` and select a separate
+installation prefix. [Protobuf Lite build](PROTOBUF_LITE.md#build)
+
+For a cross-compiled consumer, configure with the UCRT64 toolchain and the two
+Windows prefixes. When the consumer uses `connectcpp_generate`, set
+`CONNECTCPP_HOST_PROTOC` to `bin/protoc` in the Linux dependency prefix and
+`CONNECTCPP_PROTOC_GEN` to `bin/protoc-gen-connect-cpp` in the Linux SDK.
+These tools run on the Linux build host.
+
+The source dependency prefix also contains the two gRPC generator executables.
+`grpc_cpp_plugin` generates upstream gRPC bindings and
+`protoc-gen-connectcpp-grpc` generates Edition 2026 bindings for the comparison
+harness. The SDK's `protoc-gen-connect-cpp` generates Connect bindings for
+applications. [Comparison benchmark](../benchmarks/README.md)
+
+The source archives and extracted `vendor/` tree are build inputs. Remove the
+generated vendor tree before preparing a Git mailbox patch.
+
+The Linux OpenSSL source build uses `/etc/ssl` for system trust and
+configuration. For a distribution with a different OpenSSL directory, set
+`CONNECTCPP_OPENSSL_DIRECTORY` when configuring `cmake/source-deps`. The
+OpenSSL installer writes its libraries and tools under the dependency prefix.
+
 ## vcpkg
 
 Use the registry revision recorded in `vcpkg.json` and DEPENDENCIES.md. Prepare
@@ -99,7 +149,7 @@ The package recipes install the C++ runtime. Build the Go generator from the
 same source snapshot, without adding Go to applications' runtime dependencies:
 
 ```sh
-go build -trimpath -o build/bin/protoc-gen-connect-cpp ./cmd/protoc-gen-connect-cpp
+go build -mod=readonly -trimpath -o build/bin/protoc-gen-connect-cpp ./cmd/protoc-gen-connect-cpp
 ```
 
 Use that binary with protoc or Buf as shown in CODEGEN.md. Google C++ protobuf

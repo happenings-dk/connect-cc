@@ -1,4 +1,64 @@
-# Reproducible dependency baseline
+# Reproducible dependencies
+
+## Pinned source build for Linux and UCRT64
+
+The alternate source build uses the same archive versions for Linux x86-64
+and Windows x86-64 with MinGW-w64 UCRT. The fetch script verifies each
+archive's SHA-256 digest before extracting it. See the
+[installation guide](INSTALLATION.md#build-from-pinned-sources) for build and
+test commands.
+
+| Dependency | Linux x86-64 source version | Windows x86-64 UCRT source version |
+| --- | --- | --- |
+| Abseil LTS | 20260817.0 | 20260817.0 |
+| Asio | 1.38.2 | 1.38.2 |
+| GoogleTest | 1.18.0 | 1.18.0 |
+| gRPC C++ | 1.86.0 | 1.86.0 |
+| llhttp | 9.5.0 | 9.5.0 |
+| nghttp2 | 1.71.0 | 1.71.0 |
+| OpenSSL LTS | 3.5.10 | 3.5.10 |
+| Protocol Buffers and matching `protoc` | 37.0 (C++ `7.37.0`) | 37.0 (C++ `7.37.0`) |
+| zlib | 1.4 | 1.4 |
+
+The gRPC 1.86.0 release archive omits three submodules used by the C++ build.
+The fetch script pins their archives and digests for both targets. The
+`grpc-proto` archive supplies schemas for reflection, channelz and health.
+
+| Source | gRPC 1.86.0 submodule commit |
+| --- | --- |
+| RE2 | `0c5616df9c0aaa44c9440d87422012423d91c7d1` |
+| c-ares | `bc91829cce983a35ec01f5dbc05465858a3df469` |
+| grpc-proto | `dd549fc4ed04b60b0fdd3866b82ef0a7c87c6e4f` |
+
+GoogleTest supports the project tests. The dependency build selects the gRPC
+C++ generator and runtime targets. It installs upstream `grpc_cpp_plugin` for
+gRPC's generated sources and builds `protoc-gen-connectcpp-grpc` with the same
+gRPC C++ emitter for the Edition 2026 comparison harness. Installed Connect C++
+applications use the project's own gRPC protocol implementation.
+[Comparison benchmark](../benchmarks/README.md)
+
+The Linux Full SDK passed generated unary calls with Protobuf 37.0 Edition
+2026 C++ messages, including custom namespaces in the same file and in an
+imported file. The Connect generator uses `google.golang.org/protobuf`
+v1.37.0-rc.1 to resolve Edition 2026 descriptors.
+[Edition 2026 C++ messages](CODEGEN.md#protobuf-edition-2026-messages)
+
+### Source build qualification
+
+| Target | Tested toolchain | Verified results |
+| --- | --- | --- |
+| Linux x86-64 | xPack GCC 15.2.0-1 | Full SDK: 292 CTest passes, including 8,698 official conformance cases across ten CTest entries. Lite SDK: 43 CTest passes. Installed consumers built and ran. |
+| Windows x86-64 UCRT, cross-compiled on Linux | Debian GCC package `15.2.0-12+28.3`, MinGW-w64 UCRT `13.0.0-2`, GNU binutils 2.44 | Pinned packages and SDK built and installed. The tests, conformance runner, interoperability tools and both benchmarks linked as Windows x86-64 executables. Import checks confirmed UCRT for the C++ executables. An installed Edition 2026 CMake consumer linked successfully. |
+
+The Linux Edition 2026 comparison completed 480 measured RPCs across 30
+scenarios. A follow-up cross-schema check used the Edition 2026 and proto3
+clients and servers in both directions and completed 960 measured RPCs across
+60 scenarios. Both checks reported zero errors.
+
+The cross build's Go generator test passed on the Linux build host. Native
+Windows runtime test results are unverified.
+
+## Package-manager baselines
 
 The vcpkg baseline below and the separately locked Conan graph are both tested.
 See PACKAGING.md for package-manager commands and the differences in their
@@ -65,7 +125,7 @@ The default manifest feature includes GoogleTest. Runtime-only consumers can set
 triplets must also be recorded for reproducible binaries; a dependency baseline
 alone does not make builds bit-for-bit identical.
 
-Go dependencies are locked by `go.mod`/`go.sum`. The official conformance source
-and fetched sanitizer GoogleTest source have independent archive hashes in
-`cmake/Conformance.cmake` and `cmake/GoogleTest.cmake`. The protoc plugin's Go
-version requirement is recorded in `go.mod`.
+Go dependencies are locked by `go.mod` and `go.sum`. The Go version requirement
+is in `go.mod`. The official conformance source is pinned to a Git commit in
+`cmake/Conformance.cmake`. `cmake/GoogleTest.cmake` records a separate archive
+digest for GoogleTest sanitizer builds.

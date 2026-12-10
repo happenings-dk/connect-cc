@@ -196,7 +196,10 @@ finish. See STREAMING.md for ownership and bounded shutdown rules.
   cancel that handle.
 - Schedule cleanup such as `Cancel` without a canceled slot. Otherwise startup
   cancellation can prevent the cleanup operation itself from running.
-- RPC failures remain result values. An unexpected coroutine exception is
+- A typed RPC delivers exchange failures through its result. A thrown Asio
+  system error from the exchange maps to `canceled` for `operation_aborted`
+  and to `unavailable` for other errors, with the error code's message.
+  An unexpected exception from another coroutine adapted by `Async` is
   converted to `internal` (or `canceled` when cancellation was signaled), without
   exposing an exception argument. User completion callbacks must not throw.
 

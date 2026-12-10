@@ -15,12 +15,16 @@ Result<std::string> EncodeGrpcTimeout(
 Result<std::chrono::steady_clock::time_point> DecodeGrpcTimeout(
     std::string_view timeout);
 Result<Codec> ParseGrpcContentType(std::string_view type);
-Result<Metadata> EncodeGrpcRequest(const StreamingRequest& request);
-Result<StreamingRequest> DecodeGrpcRequest(const Metadata& headers);
-Result<Metadata> EncodeGrpcResponse(const StreamingResponse& response);
+Result<Metadata> EncodeGrpcRequest(const StreamingRequest& request,
+                                   const StreamLimits& limits = {});
+Result<StreamingRequest> DecodeGrpcRequest(const Metadata& headers,
+                                           const StreamLimits& limits = {});
+Result<Metadata> EncodeGrpcResponse(const StreamingResponse& response,
+                                    const StreamLimits& limits = {});
 Result<StreamingResponse> DecodeGrpcResponse(const Metadata& headers,
                                              Codec expected_codec,
-                                             bool accept_gzip);
+                                             bool accept_gzip,
+                                             const StreamLimits& limits = {});
 // Status lives in HTTP trailers (or the initial block for trailers-only
 // responses). Error messages use percent encoding; details use the binary
 // google.rpc.Status schema. Limits include HTTP/2's per-field overhead.

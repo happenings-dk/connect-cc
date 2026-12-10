@@ -396,7 +396,15 @@ Status Http1Connection::Impl::Event(Http1Event event) {
       return {Code::kDataLoss, "unexpected HTTP body", {}};
     if (!call_->discarding && !event.body.empty()) {
       call_->incoming_bytes += event.body.size();
-      call_->incoming.push_back(std::move(event.body));
+      // Coalesce small fragments while preserving the read chunk limit.
+      auto& incoming = call_->incoming;
+      if (!incoming.empty() &&
+          event.body.size() <=
+              options_.limits.max_chunk_bytes - incoming.back().size()) {
+        incoming.back().append(event.body);
+      } else {
+        incoming.push_back(std::move(event.body));
+      }
       Notify(call_->read_event);
     }
   } else {

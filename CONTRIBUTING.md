@@ -21,9 +21,12 @@ cmake --build build --parallel 3
 ctest --test-dir build --output-on-failure
 ```
 
-The complete configuration currently contains 236 CTest entries. Ten entries
-run the official client/server profiles, comprising 8,698 individual cases.
-Do not add those case counts to the CTest entry count.
+Ten CTest entries run the official client/server profiles, comprising 8,698
+individual cases. CTest counts each profile as one entry.
+
+The [C++ qualification group](docs/BYTE_STREAM_CONTRACT.md#run-the-c-qualification-suite)
+is available in both full and Lite test builds. It covers the public helper
+API and the adapter lifecycle contract.
 
 ## Making a change
 

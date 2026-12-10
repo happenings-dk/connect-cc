@@ -33,7 +33,8 @@ struct TlsOptions {
 // identity is optional. TLS 1.2+ only; ALPN policy is explicit.
 Status ConfigureTlsContext(asio::ssl::context& context, bool server,
                            const TlsOptions& options);
-// Enables chain and DNS/IP identity verification, SNI for DNS, and ALPN.
+// Before the handshake starts, sets chain and DNS/IP identity verification,
+// SNI for DNS, and ALPN. Replaces any earlier peer identity on the stream.
 Status ConfigureTlsClient(asio::ssl::stream<asio::ip::tcp::socket>& stream,
                           const std::string& hostname,
                           TlsAlpn alpn = TlsAlpn::kHttp2);

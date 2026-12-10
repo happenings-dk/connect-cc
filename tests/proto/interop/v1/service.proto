@@ -3,4 +3,5 @@ package interop.v1;
 import "google/protobuf/wrappers.proto";
 service Echo {
   rpc Unary(google.protobuf.StringValue) returns (google.protobuf.StringValue);
+  rpc Stream(google.protobuf.StringValue) returns (stream google.protobuf.StringValue);
 }

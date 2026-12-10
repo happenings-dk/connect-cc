@@ -24,6 +24,15 @@ TEST(ProtocolJson, UnicodeEscapesAndUnknownFieldsRoundTrip) {
   ASSERT_TRUE(decoded.ok());
   EXPECT_EQ(decoded.value()->status.message, std::string("😀\n\0", 6));
 }
+TEST(ProtocolJson, ReadsAndWritesTheSameNodeLimit) {
+  auto value = internal_json::Value::Array();
+  value.array.resize(65535);  // Including the array, the tree has 65536 nodes.
+  auto encoded = internal_json::Encode(value);
+  ASSERT_TRUE(encoded.ok());
+  EXPECT_TRUE(internal_json::Parse(*encoded.value()).ok());
+  value.array.emplace_back();
+  EXPECT_EQ(internal_json::Encode(value).status().code, Code::kInvalidArgument);
+}
 TEST(ProtocolJson, AllStatusCodesAndBinaryDetails) {
   for (int code = 1; code < 17; ++code) {
     Status status{static_cast<Code>(code),

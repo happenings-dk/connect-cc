@@ -3,4 +3,4 @@
 set -eu
 source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$source_dir"
-exec go run ./cmd/connectcpp setup --source "$source_dir" "$@"
+exec go run -buildvcs=false ./cmd/connectcpp setup --source "$source_dir" "$@"

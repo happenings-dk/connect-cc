@@ -1,18 +1,52 @@
+#include <algorithm>
 #include <asio/as_tuple.hpp>
 #include <asio/co_spawn.hpp>
 #include <asio/io_context.hpp>
 #include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
 #include <charconv>
+#include <chrono>
 #include <cstdio>
+#include <memory>
+#include <string>
 #include <string_view>
+#include <utility>
 
+#include "connectrpc/http2_connection.h"
+#include "connectrpc/managed_transport.h"
+#include "connectrpc/transport.h"
 #include "interop/v1/service.connect.h"
 
 namespace {
 using Text = google::protobuf::StringValue;
+using connectrpc::ByteStream;
 using connectrpc::Code;
+using connectrpc::Metadata;
 using connectrpc::Status;
+
+Status Denied() {
+  Text detail;
+  detail.set_value("reason");
+  auto bytes = connectrpc::EncodeMessage(detail, connectrpc::Codec::kProtobuf);
+  if (!bytes.ok()) return bytes.status();
+  return {Code::kPermissionDenied,
+          "denied",
+          {{"google.protobuf.StringValue", std::move(*bytes.value())}}};
+}
+
+Status CheckDenied(const Status& status) {
+  if (status.code != Code::kPermissionDenied || status.message != "denied" ||
+      status.details.size() != 1 ||
+      status.details.front().type != "google.protobuf.StringValue")
+    return {Code::kInternal, "error mismatch: " + status.message, {}};
+  Text detail;
+  auto decoded = connectrpc::DecodeMessage(
+      status.details.front().value, connectrpc::Codec::kProtobuf, detail);
+  if (!decoded.ok() || detail.value() != "reason")
+    return {Code::kInternal, "detail mismatch", {}};
+  return {};
+}
+
 class Echo final : public connectrpc::generated::interop::v1::EchoHandler {
  public:
   asio::awaitable<connectrpc::Response<Text>> Unary(
@@ -20,21 +54,27 @@ class Echo final : public connectrpc::generated::interop::v1::EchoHandler {
     connectrpc::Response<Text> response;
     response.headers = request.headers;
     response.trailers = {{"cost", "1"}};
-    if (request.message.value() == "error") {
-      response.status = {Code::kPermissionDenied, "denied", {}};
-      Text detail;
-      detail.set_value("reason");
-      auto bytes =
-          connectrpc::EncodeMessage(detail, connectrpc::Codec::kProtobuf);
-      if (!bytes.ok()) {
-        response.status = bytes.status();
-        co_return response;
-      }
-      response.status.details.push_back(
-          {"google.protobuf.StringValue", std::move(*bytes.value())});
-    } else
+    if (request.message.value() == "error")
+      response.status = Denied();
+    else
       response.message = std::move(request.message);
     co_return response;
+  }
+
+  asio::awaitable<connectrpc::StreamCompletion> Stream(
+      connectrpc::Request<Text> request,
+      connectrpc::TypedStream<Text, Text> stream) override {
+    auto status = co_await stream.SendHeaders(std::move(request.headers));
+    if (status.ok()) status = co_await stream.Write(request.message);
+    // Deliver a message before the terminal error, so receiving a payload
+    // cannot be mistaken for successful completion.
+    if (status.ok()) {
+      if (request.message.value() == "error")
+        status = Denied();
+      else
+        status = co_await stream.Write(request.message);
+    }
+    co_return connectrpc::StreamCompletion{std::move(status), {{"cost", "2"}}};
   }
 };
 asio::awaitable<Status> RunServer() {
@@ -60,13 +100,66 @@ asio::awaitable<Status> RunServer() {
   Status status =
       connectrpc::generated::interop::v1::RegisterEchoHandler(server, handler);
   if (!status.ok()) co_return status;
-  co_return co_await connectrpc::ServeHttp2(
-      std::move(socket),
-      [&server](connectrpc::HttpMessage request)
-          -> asio::awaitable<connectrpc::HttpMessage> {
-        co_return co_await server.Handle(std::move(request));
+  auto connection = connectrpc::Http2Connection::Create(
+      std::move(socket), connectrpc::Http2Session::Role::kServer);
+  if (!connection.ok()) co_return connection.status();
+  co_return co_await connectrpc::ServeHttp2Connection(
+      std::move(*connection.value()),
+      [&server](std::shared_ptr<ByteStream> stream) {
+        return server.HandleHttpStream(std::move(stream));
       });
 }
+
+asio::awaitable<Status> RunStreamingCalls(
+    connectrpc::generated::interop::v1::EchoClient& client) {
+  for (auto codec : {connectrpc::Codec::kProtobuf, connectrpc::Codec::kJson}) {
+    for (bool compress : {false, true}) {
+      for (const auto& value :
+           {std::string(70000, 'x'), std::string("error")}) {
+        Text input;
+        input.set_value(value);
+        connectrpc::StreamCallOptions options;
+        options.codec = codec;
+        options.compress = compress;
+        options.headers = {{"request-id", "cpp"}};
+        options.deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        auto opened = co_await client.Stream(std::move(input), options);
+        if (!opened.ok()) co_return opened.status();
+        auto stream = std::move(*opened.value());
+        auto headers = co_await stream.ReadHeaders();
+        if (!headers.ok()) co_return headers.status();
+        if (std::count(headers.value()->begin(), headers.value()->end(),
+                       Metadata::value_type{"request-id", "cpp"}) != 1)
+          co_return Status{
+              Code::kInternal, "stream response headers differ", {}};
+        int count = 0;
+        for (;;) {
+          auto next = co_await stream.Read();
+          if (!next.ok()) co_return next.status();
+          if (!*next.value()) break;
+          if ((**next.value()).value() != value || ++count > 2)
+            co_return Status{
+                Code::kInternal, "stream response payload differs", {}};
+        }
+        auto completion = co_await stream.Finish();
+        const bool denied = value == "error";
+        if (count != (denied ? 1 : 2))
+          co_return Status{
+              Code::kInternal, "stream response count differs", {}};
+        if (auto status =
+                denied ? CheckDenied(completion.status) : completion.status;
+            !status.ok())
+          co_return status;
+        if (completion.trailers != Metadata{{"cost", "2"}})
+          co_return Status{
+              Code::kInternal, "stream response trailers differ", {}};
+      }
+    }
+  }
+  co_return Status{};
+}
+
 asio::awaitable<Status> RunClient(uint16_t port) {
   auto executor = co_await asio::this_coro::executor;
   connectrpc::Client runtime(
@@ -104,19 +197,8 @@ asio::awaitable<Status> RunClient(uint16_t port) {
             std::chrono::steady_clock::now() + std::chrono::seconds(5);
         auto response = co_await client.Unary(std::move(input), options);
         if (value == "error") {
-          if (response.status.code != Code::kPermissionDenied ||
-              response.status.message != "denied" ||
-              response.status.details.size() != 1) {
-            co_return Status{Code::kInternal,
-                             "error mismatch: " + response.status.message,
-                             {}};
-          }
-          Text detail;
-          Status status =
-              connectrpc::DecodeMessage(response.status.details.front().value,
-                                        connectrpc::Codec::kProtobuf, detail);
-          if (!status.ok() || detail.value() != "reason")
-            co_return Status{Code::kInternal, "detail mismatch", {}};
+          auto status = CheckDenied(response.status);
+          if (!status.ok()) co_return status;
         } else if (!response.status.ok() || !response.message ||
                    response.message->value() != value) {
           co_return Status{Code::kInternal,
@@ -131,7 +213,16 @@ asio::awaitable<Status> RunClient(uint16_t port) {
       }
     }
   }
-  co_return Status{};
+  auto transport = connectrpc::ManagedTransport::Create(
+      executor, "http://127.0.0.1:" + std::to_string(port));
+  if (!transport.ok()) co_return transport.status();
+  connectrpc::generated::interop::v1::EchoClient streaming_client(
+      (*transport.value())->MakeClient());
+  auto streamed = co_await RunStreamingCalls(streaming_client);
+  auto closed =
+      co_await (*transport.value())
+          ->Close(std::chrono::steady_clock::now() + std::chrono::seconds(5));
+  co_return streamed.ok() ? closed : streamed;
 }
 }  // namespace
 int main(int argc, char** argv) {

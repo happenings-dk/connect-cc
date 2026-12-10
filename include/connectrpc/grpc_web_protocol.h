@@ -12,12 +12,15 @@ struct GrpcWebContentType {
   bool text = false;
 };
 Result<GrpcWebContentType> ParseGrpcWebContentType(std::string_view type);
-Result<Metadata> EncodeGrpcWebRequest(const StreamingRequest& request);
-Result<StreamingRequest> DecodeGrpcWebRequest(const Metadata& headers);
-Result<Metadata> EncodeGrpcWebResponse(const StreamingResponse& response);
-Result<StreamingResponse> DecodeGrpcWebResponse(const Metadata& headers,
-                                                Codec expected_codec,
-                                                bool accept_gzip);
+Result<Metadata> EncodeGrpcWebRequest(const StreamingRequest& request,
+                                      const StreamLimits& limits = {});
+Result<StreamingRequest> DecodeGrpcWebRequest(const Metadata& headers,
+                                              const StreamLimits& limits = {});
+Result<Metadata> EncodeGrpcWebResponse(const StreamingResponse& response,
+                                       const StreamLimits& limits = {});
+Result<StreamingResponse> DecodeGrpcWebResponse(
+    const Metadata& headers, Codec expected_codec, bool accept_gzip,
+    const StreamLimits& limits = {});
 Result<std::string> EncodeGrpcWebTrailers(const StreamCompletion& completion,
                                           const StreamLimits& limits = {});
 Result<StreamCompletion> DecodeGrpcWebTrailers(std::string_view payload,

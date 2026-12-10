@@ -32,7 +32,7 @@ Result<size_t> HeaderBytes(const Metadata& headers, size_t available,
     if (available - total < 32 || name.size() > available - total - 32 ||
         value.size() > available - total - 32 - name.size())
       return Result<size_t>(
-          {Code::kResourceExhausted, "metadata exceeds limit", {}});
+          {Code::kResourceExhausted, "HTTP/2 wire metadata exceeds limit", {}});
     if ((trailers && name.starts_with(':')) ||
         !nghttp2_check_header_name(
             reinterpret_cast<const uint8_t*>(name.data()), name.size()) ||
@@ -181,8 +181,9 @@ int Http2StreamSession::Impl::Header(nghttp2_session*,
       self.options_.max_metadata_bytes - stream.received_metadata;
   if (available < 32 || name_length > available - 32 ||
       value_length > available - 32 - name_length) {
-    self.NotifyClosed(frame->hd.stream_id,
-                      {Code::kResourceExhausted, "metadata exceeds limit", {}});
+    self.NotifyClosed(
+        frame->hd.stream_id,
+        {Code::kResourceExhausted, "HTTP/2 wire metadata exceeds limit", {}});
     return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
   }
   stream.received_metadata += 32 + name_length + value_length;

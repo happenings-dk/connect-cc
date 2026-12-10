@@ -13,21 +13,7 @@
 #include "connectrpc/http2.h"
 
 namespace connectrpc {
-struct TransportOptions {
-  std::chrono::steady_clock::time_point deadline =
-      (std::chrono::steady_clock::time_point::max)();
-  size_t max_body_bytes = 4 * 1024 * 1024;
-  size_t max_metadata_bytes = 16 * 1024;
-};
 using UnaryHandler = std::function<asio::awaitable<HttpMessage>(HttpMessage)>;
-// Exchanges a unary HTTP body on an already-opened stream. Request headers
-// must already be sent. Reading and writing progress concurrently so an early
-// response cannot deadlock a blocked upload. A complete response is retained
-// even if the peer stops reading the request. Joins the writer before return.
-// Connect unary trailers are encoded in response headers, not HTTP trailers.
-asio::awaitable<Result<HttpMessage>> UnaryByteStream(
-    std::shared_ptr<ByteStream> stream, std::string body,
-    TransportOptions options = {});
 // One HTTP/2 prior-knowledge unary call on a connected, exclusively owned
 // socket. The socket is closed on return. Cancellation is inherited from the
 // coroutine.

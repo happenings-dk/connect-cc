@@ -1,4 +1,4 @@
-#include "connectrpc/interceptor.h"
+#include "interceptor_internal.h"
 
 #include <asio/as_tuple.hpp>
 #include <asio/bind_cancellation_slot.hpp>
@@ -139,9 +139,15 @@ void Call::Message(bool outbound, size_t bytes) {
   if (completed_) return;
   for (size_t i = 0; i < active_; ++i) hooks_[i]->OnMessage(outbound, bytes);
 }
-void Call::Complete(const Status& status) {
+void Call::Complete(const Status& status) noexcept {
   if (std::exchange(completed_, true)) return;
-  for (size_t i = active_; i > 0; --i) hooks_[i - 1]->OnComplete(status);
+  for (size_t i = active_; i > 0; --i) {
+    try {
+      hooks_[i - 1]->OnComplete(status);
+    } catch (...) {
+      // Completion can run during destruction. Continue notifying the chain.
+    }
+  }
 }
 }  // namespace internal_interceptor
 }  // namespace connectrpc

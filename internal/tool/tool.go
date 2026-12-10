@@ -122,18 +122,21 @@ func installSkill(args []string, out, errOut io.Writer) error {
 	if len(args) == 0 || args[0] != "install" {
 		return errors.New("usage: connectcpp skill install [--dir PATH]")
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
 	flags := flag.NewFlagSet("skill install", flag.ContinueOnError)
 	flags.SetOutput(errOut)
-	dir := flags.String("dir", filepath.Join(home, ".agents", "skills", "connect-cpp"), "skill directory (must not exist)")
+	dir := flags.String("dir", "", "skill directory (default ~/.agents/skills/connect-cpp; must not exist)")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return errors.New("skill install accepts flags only")
+	}
+	if *dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		*dir = filepath.Join(home, ".agents", "skills", "connect-cpp")
 	}
 	if err := os.MkdirAll(filepath.Dir(*dir), 0o755); err != nil {
 		return err
@@ -141,6 +144,6 @@ func installSkill(args []string, out, errOut io.Writer) error {
 	if err := copyAssets("skill", *dir, ""); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Installed Connect C++ skill: %s\nLink this directory into your agent's skill directory if it does not discover ~/.agents/skills.\n", *dir)
+	_, err := fmt.Fprintf(out, "Installed Connect C++ skill: %s\nLink this directory into your agent's skill directory if it does not discover ~/.agents/skills.\n", *dir)
 	return err
 }

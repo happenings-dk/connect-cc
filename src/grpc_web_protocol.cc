@@ -45,6 +45,10 @@ bool Token(std::string_view name) {
   }
   return true;
 }
+bool Base64Digit(char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+         (c >= '0' && c <= '9') || c == '+' || c == '/';
+}
 }  // namespace
 Result<GrpcWebContentType> ParseGrpcWebContentType(std::string_view type) {
   std::string normalized =
@@ -60,11 +64,13 @@ Result<GrpcWebContentType> ParseGrpcWebContentType(std::string_view type) {
   if (!codec.ok()) return Result<GrpcWebContentType>(codec.status());
   return Result<GrpcWebContentType>(GrpcWebContentType{*codec.value(), text});
 }
-Result<Metadata> EncodeGrpcWebRequest(const StreamingRequest& request) {
+Result<Metadata> EncodeGrpcWebRequest(const StreamingRequest& request,
+                                      const StreamLimits& limits) {
   for (const auto& [name, value] : request.headers)
     if (name == "accept")
       return Result<Metadata>(Invalid("gRPC-Web owns the accept header"));
-  auto headers = EncodeGrpcRequest(request);
+  auto headers = internal_protocol::EncodeGrpcRequest(request, limits,
+                                                      /*web=*/true);
   if (!headers.ok()) return headers;
   SetType(*headers.value(), request.codec, request.text);
   std::erase_if(*headers.value(),
@@ -73,12 +79,14 @@ Result<Metadata> EncodeGrpcWebRequest(const StreamingRequest& request) {
       "accept", ContentType(request.codec, request.accept_text));
   return headers;
 }
-Result<StreamingRequest> DecodeGrpcWebRequest(const Metadata& headers) {
+Result<StreamingRequest> DecodeGrpcWebRequest(const Metadata& headers,
+                                              const StreamLimits& limits) {
   auto type = Single(headers, "content-type");
   if (!type.ok()) return Result<StreamingRequest>(type.status());
   auto parsed = ParseGrpcWebContentType(*type.value());
   if (!parsed.ok()) return Result<StreamingRequest>(parsed.status());
-  auto result = DecodeGrpcRequest(Translate(headers, parsed.value()->codec));
+  auto result =
+      DecodeGrpcRequest(Translate(headers, parsed.value()->codec), limits);
   if (!result.ok()) return result;
   auto accept = Single(headers, "accept");
   if (!accept.ok()) return Result<StreamingRequest>(accept.status());
@@ -92,26 +100,28 @@ Result<StreamingRequest> DecodeGrpcWebRequest(const Metadata& headers) {
   }
   return result;
 }
-Result<Metadata> EncodeGrpcWebResponse(const StreamingResponse& response) {
-  auto headers = EncodeGrpcResponse(response);
+Result<Metadata> EncodeGrpcWebResponse(const StreamingResponse& response,
+                                       const StreamLimits& limits) {
+  auto headers = EncodeGrpcResponse(response, limits);
   if (headers.ok()) SetType(*headers.value(), response.codec, response.text);
   return headers;
 }
 Result<StreamingResponse> DecodeGrpcWebResponse(const Metadata& headers,
                                                 Codec expected_codec,
-                                                bool accept_gzip) {
+                                                bool accept_gzip,
+                                                const StreamLimits& limits) {
   auto type = Single(headers, "content-type");
   auto parsed = type.ok() ? ParseGrpcWebContentType(*type.value())
                           : Result<GrpcWebContentType>(type.status());
   // Preserve the gRPC HTTP fallback mapping before validating media type.
   auto status = Single(headers, ":status");
   if (!status.ok() || *status.value() != "200")
-    return DecodeGrpcResponse(headers, expected_codec, accept_gzip);
+    return DecodeGrpcResponse(headers, expected_codec, accept_gzip, limits);
   if (!parsed.ok())
     return Result<StreamingResponse>(
         Status{Code::kUnknown, "unexpected gRPC-Web content type", {}});
   auto result = DecodeGrpcResponse(Translate(headers, parsed.value()->codec),
-                                   expected_codec, accept_gzip);
+                                   expected_codec, accept_gzip, limits);
   if (result.ok()) {
     result.value()->protocol = Protocol::kGrpcWeb;
     result.value()->text = parsed.value()->text;
@@ -158,19 +168,38 @@ Result<StreamCompletion> DecodeGrpcWebTrailers(std::string_view payload,
 Result<std::string> GrpcWebTextDecoder::Read(std::string_view bytes) {
   if (!error_.ok()) return Result<std::string>(error_);
   std::string output;
-  for (char c : bytes) {
-    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-          (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '='))
+  std::string decoded;
+  auto append = [&](std::string_view input) {
+    if (output.empty()) return absl::Base64Unescape(input, &output);
+    if (!absl::Base64Unescape(input, &decoded)) return false;
+    output.append(decoded);
+    return true;
+  };
+  while (!bytes.empty()) {
+    if (quartet_.empty() && bytes.size() >= 4) {
+      // Decode complete unpadded quartets together. A padded quartet ends
+      // just one segment, so process its padding before starting a new run.
+      size_t count = 0;
+      while (count < bytes.size() && Base64Digit(bytes[count])) ++count;
+      count -= count % 4;
+      if (count != 0) {
+        if (!append(bytes.substr(0, count)))
+          return Result<std::string>(
+              error_ = Invalid("invalid gRPC-Web base64 padding"));
+        bytes.remove_prefix(count);
+        continue;
+      }
+    }
+    char c = bytes.front();
+    bytes.remove_prefix(1);
+    if (!Base64Digit(c) && c != '=')
       return Result<std::string>(error_ = Invalid("invalid gRPC-Web base64"));
     quartet_.push_back(c);
     if (quartet_.size() != 4) continue;
-    std::string decoded;
     if (quartet_[0] == '=' || quartet_[1] == '=' ||
-        (quartet_[2] == '=' && quartet_[3] != '=') ||
-        !absl::Base64Unescape(quartet_, &decoded))
+        (quartet_[2] == '=' && quartet_[3] != '=') || !append(quartet_))
       return Result<std::string>(
           error_ = Invalid("invalid gRPC-Web base64 padding"));
-    output += decoded;
     quartet_.clear();
   }
   return Result<std::string>(std::move(output));

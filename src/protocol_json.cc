@@ -4,6 +4,9 @@
 
 namespace connectrpc::internal_json {
 namespace {
+constexpr unsigned kMaxDepth = 64;
+constexpr size_t kMaxNodes = 65536;
+
 Status Invalid() {
   return {Code::kInvalidArgument, "invalid protocol JSON", {}};
 }
@@ -58,7 +61,8 @@ class Parser {
   explicit Parser(std::string_view input) : input_(input) {}
   bool Parse(Value& value, unsigned depth = 0) {
     Space();
-    if (depth > 64 || ++nodes_ > 65536 || input_.empty()) return false;
+    if (depth > kMaxDepth || ++nodes_ > kMaxNodes || input_.empty())
+      return false;
     if (input_.front() == '"') {
       value.kind = Value::Kind::kString;
       return String(value.text);
@@ -241,8 +245,9 @@ bool Quote(std::string_view text, std::string& out) {
   out.push_back('"');
   return true;
 }
-bool Write(const Value& value, std::string& out, unsigned depth) {
-  if (depth > 64) return false;
+bool Write(const Value& value, std::string& out, unsigned depth,
+           size_t& nodes) {
+  if (depth > kMaxDepth || ++nodes > kMaxNodes) return false;
   switch (value.kind) {
     case Value::Kind::kNull:
       out += "null";
@@ -259,7 +264,7 @@ bool Write(const Value& value, std::string& out, unsigned depth) {
       for (const auto& item : value.array) {
         if (!first) out.push_back(',');
         first = false;
-        if (!Write(item, out, depth + 1)) return false;
+        if (!Write(item, out, depth + 1, nodes)) return false;
       }
       out.push_back(']');
       return true;
@@ -272,7 +277,7 @@ bool Write(const Value& value, std::string& out, unsigned depth) {
         first = false;
         if (!Quote(name, out)) return false;
         out.push_back(':');
-        if (!Write(item, out, depth + 1)) return false;
+        if (!Write(item, out, depth + 1, nodes)) return false;
       }
       out.push_back('}');
       return true;
@@ -289,7 +294,8 @@ Result<Value> Parse(std::string_view bytes) {
 }
 Result<std::string> Encode(const Value& value) {
   std::string bytes;
-  if (!Write(value, bytes, 0)) return Result<std::string>(Invalid());
+  size_t nodes = 0;
+  if (!Write(value, bytes, 0, nodes)) return Result<std::string>(Invalid());
   return Result<std::string>(std::move(bytes));
 }
 }  // namespace connectrpc::internal_json

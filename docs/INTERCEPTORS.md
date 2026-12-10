@@ -88,6 +88,9 @@ or observing successful EOF does not report success. Dropping the final stream
 state reports the received terminal status if EOF was already validated, a
 known failure otherwise, or `canceled` for an abandoned call. Always finish or
 cancel streams explicitly to release transport resources predictably.
+If an `OnComplete` hook throws, the runtime preserves the call status and
+continues notifying the remaining entered hooks. While dropping a stream, a
+throw from a response-trailer hook also leaves completion notifications intact.
 
 Factories may execute concurrently for different calls. Hooks for one call do
 not overlap, but can run on different executor threads; synchronize shared
@@ -98,10 +101,11 @@ unexpected asynchronous hook exception is converted to `internal`.
 
 ## Verification
 
-Eight `Interceptor.*` CTest entries cover ordering, metadata round trips,
+The `Interceptor.*` CTest entries cover ordering, metadata round trips,
 factory opt-out, invalid metadata, request rejection, call ownership, abandoned
-calls, and cancellation/deadline joining during authentication. Real loopback
-calls cover every supported shape for Connect, gRPC and binary/text gRPC-Web,
-on HTTP/2 and permitted HTTP/1.1 combinations, with successful and rejected
-requests. Repeated `Finish` and `Cancel` preserve exactly-once completion.
+calls, completion exception isolation, and cancellation/deadline joining during
+authentication. Real loopback calls cover every supported shape for Connect,
+gRPC and binary/text gRPC-Web on HTTP/2 and permitted HTTP/1.1 combinations,
+with successful and rejected requests. Repeated `Finish` and `Cancel` preserve
+exactly-once completion.
 The full official protocol matrix also runs with the default empty chain.

@@ -11,6 +11,7 @@
 
 #include "conformance/adapter.h"
 #include "connectrpc/tls.h"
+#include "connectrpc/transport.h"
 
 namespace connectrpc::conformance_adapter {
 namespace {
@@ -82,7 +83,8 @@ asio::awaitable<pb::ClientCompatResponse> InvokeUnaryClient(
                               pb::UnimplementedResponse>(request, client);
   pb::ClientCompatResponse result;
   result.set_test_name(request.test_name());
-  result.mutable_error()->set_message("unsupported unary method");
+  result.mutable_error()->set_message("unsupported unary method: " +
+                                      request.method());
   co_return result;
 }
 asio::awaitable<conformance::v1::ClientCompatResponse> RunClient(
@@ -95,9 +97,7 @@ asio::awaitable<conformance::v1::ClientCompatResponse> RunClient(
     co_return co_await RunStreamingClient(std::move(request));
   pb::ClientCompatResponse failure;
   failure.set_test_name(request.test_name());
-  if (request.protocol() != pb::PROTOCOL_CONNECT ||
-      request.http_version() != pb::HTTP_VERSION_2 ||
-      request.stream_type() != pb::STREAM_TYPE_UNARY ||
+  if (request.http_version() != pb::HTTP_VERSION_2 ||
       request.has_raw_request()) {
     failure.mutable_error()->set_message(
         "unsupported client capability in profile");
@@ -150,17 +150,6 @@ asio::awaitable<conformance::v1::ClientCompatResponse> RunClient(
     co_return co_await UnaryHttp2(std::move(socket), std::move(message.headers),
                                   std::move(message.body), options);
   });
-  if (request.method() == "Unary")
-    co_return co_await Invoke<pb::UnaryRequest, pb::UnaryResponse>(request,
-                                                                   client);
-  if (request.method() == "IdempotentUnary")
-    co_return co_await Invoke<pb::IdempotentUnaryRequest,
-                              pb::IdempotentUnaryResponse>(request, client);
-  if (request.method() == "Unimplemented")
-    co_return co_await Invoke<pb::UnimplementedRequest,
-                              pb::UnimplementedResponse>(request, client);
-  failure.mutable_error()->set_message("unsupported conformance method: " +
-                                       request.method());
-  co_return failure;
+  co_return co_await InvokeUnaryClient(request, client);
 }
 }  // namespace connectrpc::conformance_adapter

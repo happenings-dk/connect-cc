@@ -20,7 +20,10 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-const procedure = "/interop.v1.Echo/Unary"
+const (
+	procedure       = "/interop.v1.Echo/Unary"
+	streamProcedure = "/interop.v1.Echo/Stream"
+)
 
 func binary(t *testing.T) string {
 	t.Helper()
@@ -31,6 +34,16 @@ func binary(t *testing.T) string {
 	return name
 }
 
+func denied() (*connect.Error, error) {
+	result := connect.NewError(connect.CodePermissionDenied, errors.New("denied"))
+	detail, err := connect.NewErrorDetail(wrapperspb.String("reason"))
+	if err != nil {
+		return nil, err
+	}
+	result.AddDetail(detail)
+	return result, nil
+}
+
 func TestCppClientAgainstGoServer(t *testing.T) {
 	program := binary(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -39,19 +52,18 @@ func TestCppClientAgainstGoServer(t *testing.T) {
 	}
 	protocols := new(http.Protocols)
 	protocols.SetUnencryptedHTTP2(true)
-	server := &http.Server{
-		Protocols: protocols, ReadHeaderTimeout: 5 * time.Second,
-		Handler: connect.NewUnaryHandler(procedure, func(_ context.Context, request *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
+	mux := http.NewServeMux()
+	mux.Handle(procedure, connect.NewUnaryHandler(
+		procedure,
+		func(_ context.Context, request *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
 			if request.Header().Get("request-id") != "cpp" {
 				return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("missing request metadata"))
 			}
 			if request.Msg.Value == "error" {
-				result := connect.NewError(connect.CodePermissionDenied, errors.New("denied"))
-				detail, err := connect.NewErrorDetail(wrapperspb.String("reason"))
+				result, err := denied()
 				if err != nil {
 					return nil, err
 				}
-				result.AddDetail(detail)
 				// Connect unary errors have one metadata map. This prefix requests
 				// trailing wire metadata for the cross-language assertion.
 				result.Meta().Set("Trailer-Cost", "1")
@@ -61,7 +73,33 @@ func TestCppClientAgainstGoServer(t *testing.T) {
 			response.Header().Set("request-id", request.Header().Get("request-id"))
 			response.Trailer().Set("cost", "1")
 			return response, nil
-		}, connect.WithCompressMinBytes(0)),
+		},
+		connect.WithCompressMinBytes(0),
+	))
+	mux.Handle(streamProcedure, connect.NewServerStreamHandler(
+		streamProcedure,
+		func(_ context.Context, request *connect.Request[wrapperspb.StringValue], stream *connect.ServerStream[wrapperspb.StringValue]) error {
+			if request.Header().Get("request-id") != "cpp" {
+				return connect.NewError(connect.CodeInvalidArgument, errors.New("missing request metadata"))
+			}
+			stream.ResponseHeader().Set("request-id", "cpp")
+			stream.ResponseTrailer().Set("cost", "2")
+			if err := stream.Send(request.Msg); err != nil {
+				return err
+			}
+			if request.Msg.Value == "error" {
+				result, err := denied()
+				if err != nil {
+					return err
+				}
+				return result
+			}
+			return stream.Send(request.Msg)
+		},
+		connect.WithCompressMinBytes(0),
+	))
+	server := &http.Server{
+		Protocols: protocols, ReadHeaderTimeout: 5 * time.Second, Handler: mux,
 	}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
@@ -85,6 +123,63 @@ func TestCppClientAgainstGoServer(t *testing.T) {
 	}
 }
 
+func checkDenied(t *testing.T, err error) {
+	t.Helper()
+	var rpcError *connect.Error
+	if !errors.As(err, &rpcError) || rpcError.Code() != connect.CodePermissionDenied || rpcError.Message() != "denied" {
+		t.Fatalf("error response: %v", err)
+	}
+	if len(rpcError.Details()) != 1 {
+		t.Fatalf("details: %v", rpcError.Details())
+	}
+	detail, err := rpcError.Details()[0].Value()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, ok := detail.(*wrapperspb.StringValue)
+	if !ok || text.Value != "reason" {
+		t.Fatalf("detail: %v", detail)
+	}
+}
+
+func checkServerStream(
+	t *testing.T,
+	ctx context.Context,
+	client *connect.Client[wrapperspb.StringValue, wrapperspb.StringValue],
+	value string,
+) {
+	t.Helper()
+	request := connect.NewRequest(wrapperspb.String(value))
+	request.Header().Set("request-id", "go")
+	stream, err := client.CallServerStream(ctx, request)
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	defer func() {
+		if err := stream.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	count := 0
+	for stream.Receive() {
+		count++
+		if stream.Msg().Value != value || count > 2 {
+			t.Fatal("stream payload differs")
+		}
+	}
+	if value == "error" {
+		checkDenied(t, stream.Err())
+		if count != 1 {
+			t.Fatalf("received %d messages before terminal error, want 1", count)
+		}
+	} else if stream.Err() != nil || count != 2 {
+		t.Fatalf("stream completion: %d messages, %v", count, stream.Err())
+	}
+	if stream.ResponseHeader().Get("request-id") != "go" || stream.ResponseTrailer().Get("cost") != "2" {
+		t.Fatalf("stream metadata: %v, %v", stream.ResponseHeader(), stream.ResponseTrailer())
+	}
+}
+
 func TestGoClientAgainstCppServer(t *testing.T) {
 	program := binary(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -102,7 +197,9 @@ func TestGoClientAgainstCppServer(t *testing.T) {
 	// Always reap the helper, including assertion failures and startup timeouts.
 	defer func() {
 		cancel()
-		_ = cmd.Wait()
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
 	}()
 	scanner := bufio.NewScanner(stdout)
 	if !scanner.Scan() {
@@ -141,21 +238,11 @@ func TestGoClientAgainstCppServer(t *testing.T) {
 					t.Fatalf("metadata: %v, %v", response.Header(), response.Trailer())
 				}
 				_, err = client.CallUnary(ctx, connect.NewRequest(wrapperspb.String("error")))
-				var rpcError *connect.Error
-				if !errors.As(err, &rpcError) || rpcError.Code() != connect.CodePermissionDenied || rpcError.Message() != "denied" {
-					t.Fatalf("error response: %v", err)
-				}
-				if len(rpcError.Details()) != 1 {
-					t.Fatalf("details: %v", rpcError.Details())
-				}
-				detail, err := rpcError.Details()[0].Value()
-				if err != nil {
-					t.Fatal(err)
-				}
-				text, ok := detail.(*wrapperspb.StringValue)
-				if !ok || text.Value != "reason" {
-					t.Fatalf("detail: %v", detail)
-				}
+				checkDenied(t, err)
+
+				streamClient := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](httpClient, fmt.Sprintf("http://127.0.0.1:%d%s", port, streamProcedure), options...)
+				checkServerStream(t, ctx, streamClient, request.Msg.Value)
+				checkServerStream(t, ctx, streamClient, "error")
 			})
 		}
 	}

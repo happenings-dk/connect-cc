@@ -45,6 +45,9 @@ operation using the selected engine's existing behavior.
 Configure the client SSL context with trusted roots (and a client identity for
 mutual TLS), connect a TCP socket, and call `CreateTls` with the server hostname.
 The hostname is checked against the certificate; DNS hostnames also set SNI.
+Configure an application-owned TLS stream with `ConfigureTlsClient` before
+its handshake. A later configuration of the same pending stream replaces its
+expected DNS name or IP address and its SNI selection.
 Use [ManagedTransport](MANAGED_TRANSPORT.md) for URL dialing and pooling, or manage DNS and sockets yourself with this lower-level API.
 
 ```cpp
@@ -115,6 +118,8 @@ paths everywhere. Supplying `trust_file` or `trust_pem` replaces system trust
 with that explicit OpenSSL CA configuration; it does not augment native roots.
 Reconfiguring a context replaces its prior trust store. Configure contexts before
 creating streams; do not change a context while it is in use by connections.
+Use a fresh context when switching from client credentials to a connection
+without a client identity.
 Hostname/IP and certificate-purpose checks remain enforced, along with the
 selected ALPN policy.
 
