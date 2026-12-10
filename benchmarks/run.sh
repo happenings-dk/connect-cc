@@ -6,10 +6,20 @@ output="${2:?Pass a new output directory}"
 repetitions="${REPETITIONS:-3}"
 total="${REQUESTS:-5000}"
 warmup="${WARMUP:-100}"
+# Bash arithmetic uses fixed-width integers and treats a leading zero as octal.
 for value in "$repetitions" "$total" "$warmup"; do
-  [[ "$value" =~ ^[0-9]+$ ]] || { echo 'Expected integer settings' >&2; exit 2; }
+  [[ "$value" =~ ^[0-9]{1,7}$ ]] || {
+    echo 'Expected decimal settings of at most seven digits' >&2
+    exit 2
+  }
 done
-((repetitions >= 1 && repetitions <= 100 && total >= 16 && total <= 2000000 && warmup <= 10000)) || exit 2
+repetitions=$((10#$repetitions))
+total=$((10#$total))
+warmup=$((10#$warmup))
+((repetitions >= 1 && repetitions <= 100 && total >= 16 && total <= 2000000 && warmup <= 10000)) || {
+  echo 'Use REPETITIONS=1..100, REQUESTS=16..2000000, and WARMUP=0..10000' >&2
+  exit 2
+}
 [[ "$binary" = /* && -x "$binary" ]] || { echo 'Use an absolute executable path' >&2; exit 2; }
 if command -v timeout >/dev/null; then
   timeout_command=timeout
@@ -33,7 +43,9 @@ trap 'exit 143' TERM
   date -u '+%Y-%m-%dT%H:%M:%SZ'
   uname -a
   echo "binary=$binary repetitions=$repetitions requests=$total warmup=$warmup"
-  if command -v lscpu >/dev/null; then lscpu; fi
+  if command -v lscpu >/dev/null; then
+    lscpu 2>&1 || echo 'CPU topology unavailable'
+  fi
   if [[ -r /sys/fs/cgroup/cpu.max ]]; then cat /sys/fs/cgroup/cpu.max; fi
   if [[ -r /sys/fs/cgroup/cpuset.cpus.effective ]]; then cat /sys/fs/cgroup/cpuset.cpus.effective; fi
 } > "$output/environment.txt"

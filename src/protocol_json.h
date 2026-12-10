@@ -7,7 +7,9 @@
 #include <vector>
 
 #include "connectrpc/status.h"
-namespace connectrpc::internal_json {
+namespace connectrpc {
+struct DecodedError;
+namespace internal_json {
 // A bounded JSON value for protocol errors/metadata. Message JSON remains the
 // responsibility of the selected Protobuf runtime. Numbers are retained as
 // tokens so unknown fields never lose precision during error forwarding.
@@ -36,5 +38,9 @@ struct Value {
 };
 Result<Value> Parse(std::string_view bytes);
 Result<std::string> Encode(const Value& value);
-}  // namespace connectrpc::internal_json
+// Share the error object between unary bodies and streaming completions.
+Value EncodeErrorValue(const Status& status);
+Result<DecodedError> DecodeErrorValue(const Value& value, Code fallback_code);
+}  // namespace internal_json
+}  // namespace connectrpc
 #endif

@@ -3,10 +3,10 @@
 
 #include <asio/awaitable.hpp>
 #include <chrono>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
-#include <vector>
 
 #include "connectrpc/status.h"
 #include "connectrpc/streaming_protocol.h"
@@ -39,6 +39,7 @@ class CallInterceptor {
   virtual void OnResponseTrailers(Metadata& trailers);
   // Counts serialized, uncompressed message bytes; does not expose payloads.
   virtual void OnMessage(bool outbound, size_t bytes);
+  // An exception here is contained so remaining completion hooks still run.
   virtual void OnComplete(const Status& status);
 };
 // Factories may run concurrently for distinct calls. Return nullptr to opt out
@@ -46,39 +47,5 @@ class CallInterceptor {
 // the resulting interceptor's lifetime. Factories must not block or throw.
 using Interceptor =
     std::function<std::unique_ptr<CallInterceptor>(const CallInfo&)>;
-
-// Internal execution state shared with RPC templates and the message engine.
-namespace internal_interceptor {
-class Call {
- public:
-  static Result<std::shared_ptr<Call>> Create(
-      const std::vector<Interceptor>& interceptors, CallInfo info);
-  ~Call();
-  Call(const Call&) = delete;
-  Call& operator=(const Call&) = delete;
-  asio::awaitable<Result<Metadata>> Start(Metadata headers);
-  void ResponseHeaders(Metadata& headers);
-  void ResponseTrailers(Metadata& trailers);
-  void Message(bool outbound, size_t bytes);
-  void Complete(const Status& status);
-
- private:
-  explicit Call(CallInfo info);
-  static asio::awaitable<Result<Metadata>> StartOwned(
-      std::shared_ptr<Call> call, Metadata headers);
-  static asio::awaitable<Result<Metadata>> RunRequest(
-      std::shared_ptr<Call> call, Metadata headers);
-  // Declared before hooks so factory-borrowed references outlive hooks.
-  CallInfo info_;
-  std::vector<std::unique_ptr<CallInterceptor>> hooks_;
-  size_t active_ = 0;
-  bool started_ = false;
-  bool headers_ = false;
-  bool trailers_ = false;
-  bool completed_ = false;
-  // Start retains the same shared state without requiring inheritance.
-  std::weak_ptr<Call> self_;
-};
-}  // namespace internal_interceptor
 }  // namespace connectrpc
 #endif  // CONNECTCPP_INCLUDE_CONNECTRPC_INTERCEPTOR_H_

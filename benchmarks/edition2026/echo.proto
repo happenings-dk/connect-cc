@@ -1,0 +1,10 @@
+// echo.proto | benchmarks/edition2026/echo.proto | rev 0.1.0
+edition = "2026";
+
+package connectcpp.benchmark.v1;
+
+import "payload.proto";
+
+service EchoService {
+  rpc Echo(BytesValue) returns (BytesValue);
+}

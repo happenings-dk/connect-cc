@@ -73,6 +73,44 @@ TEST(GrpcWebProtocol, Base64SegmentsMaySplitInsideFrames) {
     if (!decoded.ok()) EXPECT_FALSE(decoder.Read("AAAA").ok());
   }
 }
+TEST(GrpcWebProtocol, Base64DecodesLongRunsBetweenPaddedSegments) {
+  const std::string first(65536, 'a'), second(65537, 'b');
+  const std::string wire =
+      absl::Base64Escape(first) + absl::Base64Escape(second);
+  for (size_t chunk :
+       {size_t{4095}, size_t{4096}, size_t{65537}, wire.size()}) {
+    GrpcWebTextDecoder decoder;
+    std::string decoded;
+    for (size_t i = 0; i < wire.size(); i += chunk) {
+      auto part = decoder.Read(std::string_view(wire).substr(i, chunk));
+      ASSERT_TRUE(part.ok()) << part.status().message;
+      decoded.append(*part.value());
+    }
+    EXPECT_TRUE(decoder.Finish().ok());
+    EXPECT_EQ(decoded, first + second);
+  }
+}
+TEST(GrpcWebProtocol, BareMediaTypeParametersKeepEncoding) {
+  for (bool text : {false, true}) {
+    const std::string type = std::string(text ? "Application/GRPC-Web-Text"
+                                              : "application/grpc-web") +
+                             "; ext=value";
+    auto request = DecodeStreamingRequest(
+        {{":method", "POST"},
+         {":path", "/example.Service/Call"},
+         {"content-type", type},
+         {"accept", "application/grpc-web-text; ext=value"}});
+    ASSERT_TRUE(request.ok()) << request.status().message;
+    EXPECT_EQ(request.value()->protocol, Protocol::kGrpcWeb);
+    EXPECT_EQ(request.value()->codec, Codec::kProtobuf);
+    EXPECT_EQ(request.value()->text, text);
+    EXPECT_TRUE(request.value()->accept_text);
+    auto response = DecodeGrpcWebResponse(
+        {{":status", "200"}, {"content-type", type}}, Codec::kProtobuf, false);
+    ASSERT_TRUE(response.ok()) << response.status().message;
+    EXPECT_EQ(response.value()->text, text);
+  }
+}
 TEST(GrpcWebProtocol, FragmentedTerminalStatusAndCompressedTrailers) {
   StreamCompletion end{{Code::kPermissionDenied,
                         "no % access\n",

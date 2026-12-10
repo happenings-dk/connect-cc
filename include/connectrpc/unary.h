@@ -2,13 +2,13 @@
 #define CONNECTCPP_INCLUDE_CONNECTRPC_UNARY_H_
 
 #include <chrono>
+#include <optional>
 #include <string>
 #include <string_view>
 
+#include "connectrpc/byte_stream.h"
 #include "connectrpc/codec.h"
 #include "connectrpc/envelope.h"
-#include "connectrpc/http2.h"
-#include "connectrpc/transport.h"
 
 namespace connectrpc {
 enum class Idempotency { kUnknown, kIdempotent, kNoSideEffects };
@@ -22,6 +22,7 @@ struct CallOptions {
   Codec codec = Codec::kProtobuf;
   Metadata headers;
   bool compress = false;
+  // transport.deadline is the absolute unary call deadline sent to the exchange.
   TransportOptions transport;
   Protocol protocol = Protocol::kConnect;
   // Base64 request body and text response negotiation; requires kGrpcWeb.
@@ -29,6 +30,8 @@ struct CallOptions {
   // Opt-in GET for Connect unary methods declared kNoSideEffects. No fallback
   // to POST: overlong targets fail before sending an RPC.
   bool use_get = false;
+  // Optional per-block application metadata budget for gRPC and gRPC-Web.
+  std::optional<size_t> max_application_metadata_bytes = std::nullopt;
 };
 struct UnaryRequest {
   std::string procedure;

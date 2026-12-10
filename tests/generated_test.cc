@@ -1,3 +1,11 @@
+#include "test/v1/echo.connect.h"
+
+#if defined(ASIO_IP_TCP_HPP) || defined(ASIO_SSL_STREAM_HPP) || \
+    defined(CONNECTCPP_INCLUDE_CONNECTRPC_HTTP2_H_) || \
+    defined(CONNECTCPP_INCLUDE_CONNECTRPC_TRANSPORT_H_)
+#error "Generated RPC declarations must not include the bundled transport"
+#endif
+
 #include <asio/as_tuple.hpp>
 #include <asio/co_spawn.hpp>
 #include <asio/experimental/channel.hpp>
@@ -12,7 +20,6 @@
 #include "connectrpc/http2_connection.h"
 #include "connectrpc/http_connection.h"
 #include "gtest/gtest.h"
-#include "test/v1/echo.connect.h"
 
 namespace connectrpc {
 namespace {
@@ -76,6 +83,39 @@ TEST(Generated, ImportedNestedMessagesKeywordsAndCollisions) {
       });
   loop.run();
   EXPECT_EQ(completed, 2);
+}
+TEST(Generated, CallOutlivesOriginalRuntimeAndStub) {
+  asio::io_context loop;
+  Server server;
+  EchoService handler;
+  ASSERT_TRUE(generated::test::v1::RegisterEchoHandler(server, handler).ok());
+  const auto exchange =
+      [&server](HttpMessage request,
+                TransportOptions options) -> asio::awaitable<Result<HttpMessage>> {
+    co_return Result<HttpMessage>(
+        co_await server.Handle(std::move(request), options.max_body_bytes));
+  };
+  using EchoClient = generated::test::v1::EchoClient;
+  auto make_client = [&exchange]() {
+    const Client runtime(exchange);
+    return EchoClient(runtime);
+  };
+  shared::v1::Outer_Nested input;
+  input.set_value("owned exchange");
+  auto pending = make_client().Say(std::move(input));
+  bool completed = false;
+  asio::co_spawn(
+      loop, std::move(pending),
+      [&completed](auto exception,
+                   Response<shared::v1::Outer_Nested> response) {
+        ASSERT_FALSE(exception);
+        ASSERT_TRUE(response.status.ok()) << response.status.message;
+        ASSERT_TRUE(response.message);
+        EXPECT_EQ(response.message->value(), "owned exchange");
+        completed = true;
+      });
+  loop.run();
+  EXPECT_TRUE(completed);
 }
 TEST(Generated, GetUsesSchemaEligibility) {
   asio::io_context loop;

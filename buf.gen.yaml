@@ -5,3 +5,4 @@ plugins:
   - local: bin/protoc-gen-connect-cpp
     out: build/buf-generated
     opt: paths=source_relative
+    strategy: all

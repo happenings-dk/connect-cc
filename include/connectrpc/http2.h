@@ -7,19 +7,11 @@
 #include <memory>
 #include <string>
 #include <string_view>
-#include <utility>
-#include <vector>
 
+#include "connectrpc/http_message.h"
 #include "connectrpc/status.h"
 
 namespace connectrpc {
-// Header names are lowercase. Repeated values retain their order.
-using Metadata = std::vector<std::pair<std::string, std::string>>;
-struct HttpMessage {
-  int32_t stream_id = 0;
-  Metadata headers;
-  std::string body;
-};
 // Bounded HTTP/2 unary session engine. Calls must be serialized by the owner.
 // The transport feeds received bytes and drains pending output after each call.
 // The handler is invoked synchronously when a peer finishes a message.

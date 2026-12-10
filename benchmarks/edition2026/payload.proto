@@ -1,0 +1,14 @@
+// payload.proto | benchmarks/edition2026/payload.proto | rev 0.1.0
+edition = "2026";
+
+package connectcpp.benchmark.v1;
+
+import option "google/protobuf/cpp_file_options.proto";
+
+option (pb.file.cpp).namespace = "connectcpp_benchmark::payload";
+option features.field_presence = IMPLICIT;
+
+// Use the same wire encoding as the proto3 benchmark's BytesValue.
+export message BytesValue {
+  bytes value = 1;
+}

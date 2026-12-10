@@ -53,13 +53,15 @@ Result<Codec> ParseStreamingContentType(std::string_view type) {
   return ParseUnaryContentType("application/" +
                                normalized.substr(kPrefix.size()));
 }
-Result<Metadata> EncodeStreamingRequest(const StreamingRequest& request) {
+Result<Metadata> EncodeStreamingRequest(const StreamingRequest& request,
+                                        const StreamLimits& limits) {
   if (request.protocol != Protocol::kGrpcWeb &&
       (request.text || request.accept_text))
     return Result<Metadata>(Invalid("text encoding requires gRPC-Web"));
   if (request.protocol == Protocol::kGrpcWeb)
-    return EncodeGrpcWebRequest(request);
-  if (request.protocol == Protocol::kGrpc) return EncodeGrpcRequest(request);
+    return EncodeGrpcWebRequest(request, limits);
+  if (request.protocol == Protocol::kGrpc)
+    return EncodeGrpcRequest(request, limits);
   if (request.protocol != Protocol::kConnect)
     return Result<Metadata>(
         {Code::kUnimplemented, "protocol not implemented", {}});
@@ -83,13 +85,14 @@ Result<Metadata> EncodeStreamingRequest(const StreamingRequest& request) {
   if (request.gzip) headers.emplace_back("connect-content-encoding", "gzip");
   return Result<Metadata>(std::move(headers));
 }
-Result<StreamingRequest> DecodeStreamingRequest(const Metadata& headers) {
+Result<StreamingRequest> DecodeStreamingRequest(const Metadata& headers,
+                                                const StreamLimits& limits) {
   auto type = Single(headers, "content-type");
   if (!type.ok()) return Result<StreamingRequest>(type.status());
   if (ParseGrpcWebContentType(*type.value()).ok())
-    return DecodeGrpcWebRequest(headers);
+    return DecodeGrpcWebRequest(headers, limits);
   if (ParseGrpcContentType(*type.value()).ok())
-    return DecodeGrpcRequest(headers);
+    return DecodeGrpcRequest(headers, limits);
   auto codec = ParseStreamingContentType(*type.value());
   if (!codec.ok()) return Result<StreamingRequest>(codec.status());
   auto gzip = Compression(headers);
@@ -120,12 +123,14 @@ Result<StreamingRequest> DecodeStreamingRequest(const Metadata& headers) {
   request.accept_gzip = internal_protocol::PrefersGzip(*accept.value());
   return Result<StreamingRequest>(std::move(request));
 }
-Result<Metadata> EncodeStreamingResponse(const StreamingResponse& response) {
+Result<Metadata> EncodeStreamingResponse(const StreamingResponse& response,
+                                         const StreamLimits& limits) {
   if (response.protocol != Protocol::kGrpcWeb && response.text)
     return Result<Metadata>(Invalid("text encoding requires gRPC-Web"));
   if (response.protocol == Protocol::kGrpcWeb)
-    return EncodeGrpcWebResponse(response);
-  if (response.protocol == Protocol::kGrpc) return EncodeGrpcResponse(response);
+    return EncodeGrpcWebResponse(response, limits);
+  if (response.protocol == Protocol::kGrpc)
+    return EncodeGrpcResponse(response, limits);
   if (response.protocol != Protocol::kConnect)
     return Result<Metadata>(
         {Code::kUnimplemented, "protocol not implemented", {}});
@@ -178,13 +183,8 @@ Result<std::string> EncodeEndStream(const StreamCompletion& completion,
   if (!valid.ok()) return Result<std::string>(valid);
   auto object = internal_json::Value::Object();
   auto& fields = object.object;
-  if (!completion.status.ok()) {
-    auto error = EncodeError(completion.status);
-    if (!error.ok()) return error;
-    auto parsed = internal_json::Parse(*error.value());
-    if (!parsed.ok()) return Result<std::string>(parsed.status());
-    fields["error"] = std::move(*parsed.value());
-  }
+  if (!completion.status.ok())
+    fields["error"] = internal_json::EncodeErrorValue(completion.status);
   if (!completion.trailers.empty())
     fields["metadata"] = internal_json::Value::Object();
   for (const auto& [name, value] : completion.trailers) {
@@ -216,9 +216,8 @@ Result<StreamCompletion> DecodeEndStream(std::string_view payload,
       return Result<StreamCompletion>(Invalid("invalid terminal error"));
     // The official suite requires tolerant reads: absent/null codes map to
     // unknown while retaining message and details. Writers always emit a code.
-    auto encoded = internal_json::Encode(error->second);
-    if (!encoded.ok()) return Result<StreamCompletion>(encoded.status());
-    auto decoded = DecodeError(*encoded.value());
+    auto decoded =
+        internal_json::DecodeErrorValue(error->second, Code::kUnknown);
     if (!decoded.ok()) return Result<StreamCompletion>(decoded.status());
     completion.status = std::move(decoded.value()->status);
   }

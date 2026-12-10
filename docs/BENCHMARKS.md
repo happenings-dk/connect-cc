@@ -1,4 +1,15 @@
-# Unary RPC benchmarks
+# RPC benchmarks
+
+## Typed RPC loopback
+
+The loopback harness measures complete typed Connect calls over HTTP/1.1 and
+HTTP/2. It validates unary and server-streaming response payloads and
+completion metadata on persistent connections. It uses the SDK's own client
+and server and requires no native gRPC installation. Build instructions,
+workload parameters and CPU profiling commands are in the
+[benchmark guide](../benchmarks/README.md).
+
+## Unary comparison with native gRPC
 
 The harness compares Connect for C++'s public typed unary API with native gRPC C++
 1.84.0. All 90 measured scenarios completed **449,640 RPCs with zero errors**;

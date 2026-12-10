@@ -82,6 +82,52 @@ func TestGenerateRejectsUnsupportedInputs(t *testing.T) {
 	}
 }
 
+func TestGeneratedBindingNames(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		secondPackage string
+		secondService string
+		want          string
+	}{
+		{"escaped package", "example.class_", "Echo", "example::class_::EchoClient"},
+		{"registration and type", "example.class", "RegisterEcho", "example::class_::RegisterEchoHandler"},
+		{"nested namespace", "example.class.EchoClient.child", "Other", "example::class_::EchoClient"},
+		{"distinct bindings", "example.class_", "Other", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			first := &descriptorpb.FileDescriptorProto{
+				Name:    proto.String("first.proto"),
+				Package: proto.String("example.class"),
+				Syntax:  proto.String("proto3"),
+				Service: []*descriptorpb.ServiceDescriptorProto{{Name: proto.String("Echo")}},
+			}
+			second := &descriptorpb.FileDescriptorProto{
+				Name:    proto.String("second.proto"),
+				Package: proto.String(tt.secondPackage),
+				Syntax:  proto.String("proto3"),
+				Service: []*descriptorpb.ServiceDescriptorProto{{Name: proto.String(tt.secondService)}},
+			}
+			for _, files := range [][]*descriptorpb.FileDescriptorProto{{first, second}, {second, first}} {
+				request := &pluginpb.CodeGeneratorRequest{
+					FileToGenerate: []string{files[0].GetName(), files[1].GetName()},
+					ProtoFile:      files,
+				}
+				response, err := Generate(request)
+				if tt.want == "" {
+					if err != nil || len(response.GetFile()) != 4 {
+						t.Fatalf("Generate() = %v, %v, want four output files", response, err)
+					}
+					continue
+				}
+				if err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "first.proto") || !strings.Contains(err.Error(), "second.proto") || response != nil {
+					t.Fatalf("Generate() = %v, %v, want collision for %q with both paths", response, err, tt.want)
+				}
+			}
+		})
+	}
+}
+
 func TestStreamingShapesGenerate(t *testing.T) {
 	for _, tt := range []struct {
 		name           string
@@ -139,6 +185,62 @@ func TestHeaderGuardsDistinguishNormalizedPaths(t *testing.T) {
 	}
 }
 
+func TestMessageNamesMatchProtoc(t *testing.T) {
+	t.Parallel()
+	var file descriptorpb.FileDescriptorProto
+	if err := prototext.Unmarshal([]byte(`
+		name: "names.proto"
+		package: "names"
+		syntax: "proto3"
+		message_type: { name: "class" nested_type: { name: "Nested" } }
+		message_type: { name: "GetDescriptor" }
+		message_type: { name: "NULL" }
+		service: {
+			name: "Naming"
+			method: {
+				name: "Convert"
+				input_type: ".names.class.Nested"
+				output_type: ".names.GetDescriptor"
+			}
+			method: {
+				name: "assert"
+				input_type: ".names.NULL"
+				output_type: ".names.NULL"
+			}
+		}
+	`), &file); err != nil {
+		t.Fatal(err)
+	}
+	response, err := Generate(&pluginpb.CodeGeneratorRequest{
+		FileToGenerate: []string{file.GetName()},
+		ProtoFile:      []*descriptorpb.FileDescriptorProto{&file},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.File) != 2 {
+		t.Fatalf("generated %d files, want 2", len(response.File))
+	}
+	header, source := response.File[0].GetContent(), response.File[1].GetContent()
+	for _, want := range []string{
+		"Convert(::names::class__Nested request",
+		"Response<::names::GetDescriptor_>",
+		"assert_(::names::NULL_ request",
+	} {
+		if !strings.Contains(header, want) {
+			t.Errorf("generated header missing %q", want)
+		}
+	}
+	for _, want := range []string{
+		`Unary<::names::class__Nested, ::names::GetDescriptor_>("/names.Naming/Convert"`,
+		`RegisterUnary<::names::NULL_, ::names::NULL_>("/names.Naming/assert"`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("generated source missing %q", want)
+		}
+	}
+}
+
 func TestGenerateIdempotency(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
@@ -175,7 +277,13 @@ func TestGenerateIdempotency(t *testing.T) {
 }
 
 func TestEditions(t *testing.T) {
-	for _, edition := range []descriptorpb.Edition{descriptorpb.Edition_EDITION_2023, descriptorpb.Edition_EDITION_2024, descriptorpb.Edition_EDITION_UNKNOWN, descriptorpb.Edition(1002)} {
+	for _, edition := range []descriptorpb.Edition{
+		descriptorpb.Edition_EDITION_2023,
+		descriptorpb.Edition_EDITION_2024,
+		descriptorpb.Edition_EDITION_2026,
+		descriptorpb.Edition_EDITION_UNKNOWN,
+		descriptorpb.Edition_EDITION_UNSTABLE,
+	} {
 		t.Run(edition.String(), func(t *testing.T) {
 			t.Parallel()
 			request := fixture(t)
@@ -194,7 +302,9 @@ func TestEditions(t *testing.T) {
 				}
 			}
 			response, err := Generate(request)
-			supported := edition == descriptorpb.Edition_EDITION_2023 || edition == descriptorpb.Edition_EDITION_2024
+			supported := edition == descriptorpb.Edition_EDITION_2023 ||
+				edition == descriptorpb.Edition_EDITION_2024 ||
+				edition == descriptorpb.Edition_EDITION_2026
 			if !supported {
 				if err == nil || !strings.Contains(err.Error(), "unsupported edition") {
 					t.Fatalf("Generate() = %v; want range error", err)
@@ -204,7 +314,9 @@ func TestEditions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if response.GetSupportedFeatures()&uint64(pluginpb.CodeGeneratorResponse_FEATURE_SUPPORTS_EDITIONS) == 0 || response.GetMinimumEdition() != int32(descriptorpb.Edition_EDITION_2023) || response.GetMaximumEdition() != int32(descriptorpb.Edition_EDITION_2024) {
+			if response.GetSupportedFeatures()&uint64(pluginpb.CodeGeneratorResponse_FEATURE_SUPPORTS_EDITIONS) == 0 ||
+				response.GetMinimumEdition() != int32(descriptorpb.Edition_EDITION_2023) ||
+				response.GetMaximumEdition() != int32(descriptorpb.Edition_EDITION_2026) {
 				t.Fatal("incorrect Editions capability")
 			}
 			if !strings.Contains(response.File[1].GetContent(), "::shared::v1::Outer_Nested") {

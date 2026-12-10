@@ -398,10 +398,14 @@ void Http2Connection::Impl::Deadline(
   if (deadline == std::chrono::steady_clock::time_point::max()) return;
   call->timer.expires_at(deadline);
   std::weak_ptr<Impl> weak = shared_from_this();
-  call->timer.async_wait([weak, id](asio::error_code error) {
-    if (!error)
-      if (auto self = weak.lock())
+  call->timer.async_wait([weak, id, deadline](asio::error_code error) {
+    if (error) return;
+    if (auto self = weak.lock()) {
+      auto current = self->Find(id);
+      // Cancellation cannot retract an expiry already queued on the strand.
+      if (current && current->deadline == deadline)
         self->Abort(id, {Code::kDeadlineExceeded, "deadline exceeded", {}});
+    }
   });
 }
 asio::awaitable<bool> Http2Connection::Impl::Wait(Notification& event,

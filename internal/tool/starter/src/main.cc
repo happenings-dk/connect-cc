@@ -135,8 +135,8 @@ asio::awaitable<Status> Call(std::string url, std::string name) {
       co_await asio::this_coro::executor, std::move(url), transport_options);
   if (!created.ok()) co_return created.status();
   auto transport = *created.value();
-  auto runtime = transport->MakeClient();
-  connectrpc::generated::greet::v1::GreetServiceClient client(runtime);
+  connectrpc::generated::greet::v1::GreetServiceClient client(
+      transport->MakeClient());
   greet::v1::GreetRequest request;
   request.set_name(name);
   connectrpc::CallOptions options;
@@ -170,7 +170,6 @@ int main(int argc, char** argv) {
   }
   asio::io_context loop;
   ServerApp server(loop);
-  bool succeeded = false;
   if (command == "serve" || command == "self-test") {
     unsigned short port = command == "self-test" ? 0 : 8080;
     if (argc == 3) {
@@ -185,26 +184,27 @@ int main(int argc, char** argv) {
     }
     if (!server.Start(port)) return 1;
   }
-  asio::signal_set signals(loop, SIGINT, SIGTERM);
   if (command == "serve") {
+    asio::signal_set signals(loop, SIGINT, SIGTERM);
     signals.async_wait([&](asio::error_code error, int) {
       if (!error) server.Stop();
     });
     std::cout << "Listening on http://127.0.0.1:" << server.port() << std::endl;
-    succeeded = true;
-  } else {
-    const std::string url =
-        command == "self-test"
-            ? "http://127.0.0.1:" + std::to_string(server.port())
-        : argc > 2 ? argv[2]
-                   : "http://127.0.0.1:8080";
-    Async(loop.get_executor(), Call(url, argc > 3 ? argv[3] : "World"),
-          [&](Status status) {
-            succeeded = status.ok();
-            if (!succeeded) std::cerr << status.message << '\n';
-            server.Stop();
-          });
+    loop.run();
+    return 0;
   }
+  const std::string url =
+      command == "self-test"
+          ? "http://127.0.0.1:" + std::to_string(server.port())
+      : argc > 2 ? argv[2]
+                 : "http://127.0.0.1:8080";
+  bool succeeded = false;
+  Async(loop.get_executor(), Call(url, argc > 3 ? argv[3] : "World"),
+        [&](Status status) {
+          succeeded = status.ok();
+          if (!succeeded) std::cerr << status.message << '\n';
+          server.Stop();
+        });
   loop.run();
   return succeeded ? 0 : 1;
 }

@@ -17,7 +17,7 @@ evidence. The repository is hosted privately at
 | Transport | Managed URL dialing/pooling, Asio TCP/TLS, native macOS/Windows trust, verified certificates and hostnames, ALPN, mTLS, flow control, cancellation, deadlines and bounded shutdown |
 | Application API | Typed clients and coroutine handlers, callback completion, client/server interceptors |
 | Web integration | Eligible Connect GET requests and configurable CORS middleware |
-| Generation | Go protoc plugin, Buf integration, proto2/proto3, Editions 2023–2024 and Lite message classes |
+| Generation | Go `protoc` plugin, Buf integration, proto2/proto3, Editions 2023, 2024 and 2026, and Lite message classes |
 | Distribution | CMake install/export, local vcpkg and Conan recipes, independent consumers |
 | Verification | Official client/server adapters, regression tests, Go interoperability, sanitizers, parser fuzzing and reproducible benchmarks |
 
@@ -55,8 +55,9 @@ steps. No official certification or maintainer endorsement is claimed.
 - TLS defaults to native macOS/Windows policy or OpenSSL system roots on other
   platforms. Explicit CA overrides use OpenSSL. Shutdown exchanges close-notify
   within a deadline; Cancel is an abort.
-- The generator supports proto2/proto3 and Editions 2023–2024. Lite messages
-  support binary encoding; full message classes are required for protobuf JSON.
+- The generator supports proto2/proto3 and Editions 2023, 2024 and 2026. The
+  pinned source build exercises Edition 2026 and custom C++ namespaces. Lite
+  supports binary messages. Use full message classes for protobuf JSON.
 - Unary client body limits currently apply in both directions; streaming and
   server request/response limits can be configured independently.
 - No stable API or binary ABI is promised before release. Pin the source and

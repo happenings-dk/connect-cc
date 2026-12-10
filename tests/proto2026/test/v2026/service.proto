@@ -1,0 +1,17 @@
+// service.proto | tests/proto2026/test/v2026/service.proto | rev 0.1.0
+edition = "2026";
+
+package test.v2026;
+
+import "test/v2026/types.proto";
+import option "google/protobuf/cpp_options.proto";
+
+option (pb.file.cpp).namespace = "connectcpp_fixture::local";
+
+message Local {
+  string value = 1;
+}
+
+service Edition {
+  rpc Exchange(Local) returns (payload.Imported);
+}

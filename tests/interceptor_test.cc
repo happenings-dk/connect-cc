@@ -12,6 +12,7 @@
 #include <asio/use_awaitable.hpp>
 #include <chrono>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,6 +21,7 @@
 #include "connectrpc/rpc.h"
 #include "google/protobuf/wrappers.pb.h"
 #include "gtest/gtest.h"
+#include "interceptor_internal.h"
 
 namespace connectrpc {
 namespace {
@@ -32,6 +34,7 @@ struct Record {
   Status reject;
   bool invalid_metadata = false;
   bool wait = false;
+  bool throw_stream_trailers = false;
 };
 class Probe final : public CallInterceptor {
  public:
@@ -57,6 +60,8 @@ class Probe final : public CallInterceptor {
   }
   void OnResponseTrailers(Metadata& trailers) override {
     record_.events.push_back(name_ + ":trailers");
+    if (record_.throw_stream_trailers && info_.shape != StreamShape::kUnary)
+      throw std::runtime_error("trailer observer failed");
     trailers.emplace_back(name_, "trailers");
   }
   void OnMessage(bool outbound, size_t bytes) override {
@@ -262,7 +267,7 @@ TEST(Interceptor, FactoriesCanOptOutAndInvalidFactoriesFail) {
 namespace connectrpc {
 namespace {
 void NetworkInterceptors(Protocol protocol, HttpVersion version, bool text,
-                         bool deny) {
+                         bool deny, bool drop_after_eof = false) {
   SCOPED_TRACE(static_cast<int>(protocol));
   SCOPED_TRACE(static_cast<int>(version));
   SCOPED_TRACE(text);
@@ -292,6 +297,7 @@ void NetworkInterceptors(Protocol protocol, HttpVersion version, bool text,
   auto client_transport = *client_connection.value();
   auto server_transport = *server_connection.value();
   Record client_record, server_record;
+  client_record.throw_stream_trailers = drop_after_eof;
   if (deny) server_record.reject = {Code::kUnauthenticated, "no token", {}};
   Server server({Observe(server_record, "server")});
   int handlers = 0;
@@ -423,7 +429,7 @@ void NetworkInterceptors(Protocol protocol, HttpVersion version, bool text,
       EXPECT_TRUE(opened.ok()) << opened.status().message;
       if (!opened.ok()) co_return;
       EXPECT_EQ(client_record.completions.size(), shape);
-      auto stream = *opened.value();
+      auto stream = std::move(*opened.value());
       if (shape != 1) {
         auto written = co_await stream.Write(input);
         EXPECT_TRUE(written.ok()) << written.message;
@@ -445,14 +451,16 @@ void NetworkInterceptors(Protocol protocol, HttpVersion version, bool text,
       }
       EXPECT_EQ(received, deny ? 0 : 1);
       EXPECT_EQ(client_record.completions.size(), shape);
-      auto completion = co_await stream.Finish();
-      EXPECT_EQ(completion.status.code, expected) << completion.status.message;
-      EXPECT_TRUE(Contains(completion.trailers, "server", "trailers"));
-      EXPECT_TRUE(Contains(completion.trailers, "client", "trailers"));
-      EXPECT_EQ(client_record.completions.size(), shape + 1);
-      EXPECT_EQ((co_await stream.Finish()).status.code, expected);
-      co_await stream.Cancel();
-      EXPECT_EQ(client_record.completions.size(), shape + 1);
+      if (!drop_after_eof) {
+        auto completion = co_await stream.Finish();
+        EXPECT_EQ(completion.status.code, expected) << completion.status.message;
+        EXPECT_TRUE(Contains(completion.trailers, "server", "trailers"));
+        EXPECT_TRUE(Contains(completion.trailers, "client", "trailers"));
+        EXPECT_EQ(client_record.completions.size(), shape + 1);
+        EXPECT_EQ((co_await stream.Finish()).status.code, expected);
+        co_await stream.Cancel();
+        EXPECT_EQ(client_record.completions.size(), shape + 1);
+      }
       ++done;
     }
     EXPECT_TRUE(
@@ -513,6 +521,50 @@ TEST(Interceptor, AbandonedCallCompletesEnteredHooksOnce) {
                  [](auto exception) { EXPECT_FALSE(exception); });
   loop.run();
   EXPECT_EQ(record.completions, (std::vector<Code>{Code::kCanceled}));
+}
+TEST(Interceptor, ThrowingTrailerObserverStillCompletesDroppedStream) {
+  NetworkInterceptors(Protocol::kConnect, HttpVersion::kHttp2, false, true,
+                      true);
+}
+TEST(Interceptor, ThrowingCompletionStillNotifiesRemainingHooks) {
+  class ThrowOnComplete final : public CallInterceptor {
+   public:
+    explicit ThrowOnComplete(int& called) : called_(called) {}
+    void OnComplete(const Status&) override {
+      ++called_;
+      throw std::runtime_error("telemetry failed");
+    }
+
+   private:
+    int& called_;
+  };
+
+  for (bool abandon : {false, true}) {
+    asio::io_context loop;
+    Record record;
+    int throwing_hook_calls = 0;
+    auto operation = [&]() -> asio::awaitable<void> {
+      auto created = internal_interceptor::Call::Create(
+          {Observe(record, "first"),
+           [&](const CallInfo&) {
+             return std::make_unique<ThrowOnComplete>(throwing_hook_calls);
+           }},
+          {});
+      EXPECT_TRUE(created.ok());
+      if (!created.ok()) co_return;
+      auto call = std::move(*created.value());
+      auto headers = co_await call->Start({});
+      EXPECT_TRUE(headers.ok());
+      if (!abandon) call->Complete({Code::kUnavailable, "exchange failed", {}});
+    };
+    asio::co_spawn(loop, operation(),
+                   [](auto exception) { EXPECT_FALSE(exception); });
+    loop.run();
+    EXPECT_EQ(throwing_hook_calls, 1);
+    EXPECT_EQ(record.completions,
+              (std::vector<Code>{abandon ? Code::kCanceled
+                                         : Code::kUnavailable}));
+  }
 }
 }  // namespace
 }  // namespace connectrpc

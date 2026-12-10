@@ -20,13 +20,21 @@
 #include "connectrpc/http_connection.h"
 #include "connectrpc/rpc.h"
 #include "echo.grpc.pb.h"
+#ifdef CONNECTCPP_BENCHMARK_EDITION_2026
+#include "payload.pb.h"
+#else
 #include "google/protobuf/wrappers.pb.h"
+#endif
 #include "grpc/impl/compression_types.h"
 #include "grpcpp/grpcpp.h"
 
 namespace {
 using Clock = std::chrono::steady_clock;
+#ifdef CONNECTCPP_BENCHMARK_EDITION_2026
+using Message = connectcpp_benchmark::payload::BytesValue;
+#else
 using Message = google::protobuf::BytesValue;
+#endif
 using GrpcService = connectcpp::benchmark::v1::EchoService;
 constexpr char kProcedure[] = "/connectcpp.benchmark.v1.EchoService/Echo";
 

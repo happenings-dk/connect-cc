@@ -4,20 +4,30 @@
 #include <asio/any_io_executor.hpp>
 #include <asio/awaitable.hpp>
 #include <chrono>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 
-#include "connectrpc/http2.h"
+#include "connectrpc/http_message.h"
 #include "connectrpc/status.h"
 
 namespace connectrpc {
 enum class HttpVersion { kHttp1, kHttp2 };
+struct TransportOptions {
+  std::chrono::steady_clock::time_point deadline =
+      (std::chrono::steady_clock::time_point::max)();
+  size_t max_body_bytes = 4 * 1024 * 1024;
+  // HTTP metadata budget for transports that use per-exchange limits.
+  // Persistent bundled transports also enforce their connection limits.
+  size_t max_metadata_bytes = 16 * 1024;
+};
 // Transport boundary for protocol streams. Read returns bounded HTTP body
 // chunks and nullopt for EOF; Finish reports transport completion and HTTP
 // trailers. Implementations permit one read and one write concurrently and
-// serialize state on their executor. Cancellation must wake pending operations.
+// serialize state on their executor. Return errors as Status or Result values.
+// Cancellation must wake pending operations.
 // Canceling a server Read/ReadHeaders interrupts that operation but leaves the
 // response writable. Cancel explicitly aborts the entire stream.
 class ByteStream {
@@ -58,5 +68,13 @@ class ByteStream {
 };
 using HttpStreamHandler =
     std::function<asio::awaitable<Status>(std::shared_ptr<ByteStream>)>;
+// Exchanges a unary HTTP body on an already-opened stream. Request headers
+// must already be sent. Reading and writing progress concurrently so an early
+// response cannot deadlock a blocked upload. A complete response is retained
+// even if the peer stops reading the request. Joins the writer before return.
+// Connect unary trailers are encoded in response headers, not HTTP trailers.
+asio::awaitable<Result<HttpMessage>> UnaryByteStream(
+    std::shared_ptr<ByteStream> stream, std::string body,
+    TransportOptions options = {});
 }  // namespace connectrpc
 #endif  // CONNECTCPP_INCLUDE_CONNECTRPC_BYTE_STREAM_H_

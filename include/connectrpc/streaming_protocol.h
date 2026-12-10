@@ -10,14 +10,18 @@
 
 #include "connectrpc/codec.h"
 #include "connectrpc/envelope.h"
-#include "connectrpc/http2.h"
+#include "connectrpc/http_message.h"
 #include "connectrpc/status.h"
 
 namespace connectrpc {
 struct StreamLimits {
   size_t max_message_bytes = 4 * 1024 * 1024;
   size_t max_decompressed_bytes = 4 * 1024 * 1024;
+  // Bounds protocol terminal records, including protocol-owned fields.
   size_t max_metadata_bytes = 16 * 1024;
+  // Optional per-block gRPC and gRPC-Web application metadata budget.
+  // Counts field name, HTTP-ready value (Base64 for -bin), and 32 per entry.
+  std::optional<size_t> max_application_metadata_bytes = std::nullopt;
 };
 enum class StreamShape {
   kServerStreaming,
@@ -51,9 +55,12 @@ struct StreamCompletion {
   Metadata trailers;
 };
 Result<Codec> ParseStreamingContentType(std::string_view type);
-Result<Metadata> EncodeStreamingRequest(const StreamingRequest& request);
-Result<StreamingRequest> DecodeStreamingRequest(const Metadata& headers);
-Result<Metadata> EncodeStreamingResponse(const StreamingResponse& response);
+Result<Metadata> EncodeStreamingRequest(const StreamingRequest& request,
+                                        const StreamLimits& limits = {});
+Result<StreamingRequest> DecodeStreamingRequest(
+    const Metadata& headers, const StreamLimits& limits = {});
+Result<Metadata> EncodeStreamingResponse(const StreamingResponse& response,
+                                         const StreamLimits& limits = {});
 Result<StreamingResponse> DecodeStreamingResponse(const Metadata& headers,
                                                   Codec expected_codec,
                                                   bool accept_gzip);

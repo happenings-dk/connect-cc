@@ -35,7 +35,8 @@ cmake -S examples/lite -B build-vcpkg-lite -G Ninja \
   -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_BUILD_TYPE=Release
 cmake --build build-vcpkg-lite --parallel 4
 ./build-vcpkg-lite/lite
-if nm -C build-vcpkg-lite/lite | grep -E 'google::protobuf::(DescriptorPool|Reflection|Message::)'; then
+nm -C build-vcpkg-lite/lite > build-vcpkg-lite/symbols.txt
+if grep -E 'google::protobuf::(DescriptorPool|Reflection|Message::)' build-vcpkg-lite/symbols.txt; then
   echo 'Full Protobuf symbols in Lite consumer' >&2
   exit 1
 fi
